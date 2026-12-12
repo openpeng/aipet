@@ -1,0 +1,204 @@
+# 小金桌面伴侣（XiaojinPet）— 接入文档
+
+> 适用于将 AI Agent、构建脚本、监控告警、Windows 系统通知或自定义 `.petpack` 角色包接入 **Tauri 2 桌面客户端（`apps/pet-desktop`）**。
+
+---
+
+## 一、 本地 HTTP Webhook 接入（推荐）
+
+客户端启动后默认在本地监听 **`http://127.0.0.1:19820`**（支持跨域 CORS），任何本地脚本或工具都可直接推送提醒。
+
+### 1. 健康检查：`GET /health`
+
+用于探测客户端是否在线、查看当前角色包、支持动作列表及系统通知接管状态。
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:19820/health" -Method Get
+```
+
+返回示例：
+```json
+{
+  "status": "ok",
+  "port": 19820,
+  "activePack": "bundled:xiaojin",
+  "winNotify": {
+    "supported": true,
+    "status": "allowed",
+    "listening": true,
+    "message": "已获得 Windows 系统通知访问权限"
+  },
+  "settings": {
+    "scale": 1.0,
+    "fullscreenHide": true,
+    "rulesCount": 4
+  },
+  "actions": [
+    "00_待机", "01_吃饭", "02_睡觉", "03_开心",
+    "04_挨打", "05_生气", "06_我是最牛的AI", "07_跳舞", "08_走路"
+  ]
+}
+```
+
+### 2. 推送桌面提醒：`POST /notify`
+
+**请求体（JSON，UTF-8）**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `body` | `string` | 是 | 气泡正文内容 |
+| `title` | `string` | 否 | 气泡标题（默认 `"桌面提醒"`） |
+| `action` | `string` | 否 | 指定触发的动作名；**不传时自动按设置面板中的关键词规则匹配** |
+| `durationMs` | `number` | 否 | 动作与气泡持续毫秒数（默认 `6000`，结束后恢复待机） |
+
+#### 调用示例
+
+**PowerShell**：
+```powershell
+$body = [System.Text.Encoding]::UTF8.GetBytes('{"title":"构建完成","body":"前端打包已通过，耗时 12s","action":"03_开心","durationMs":6000}')
+Invoke-RestMethod -Uri "http://127.0.0.1:19820/notify" -Method Post -ContentType "application/json; charset=utf-8" -Body $body
+```
+
+**curl**：
+```bash
+curl -X POST http://127.0.0.1:19820/notify \
+  -H "Content-Type: application/json" \
+  -d '{"title":"告警","body":"接口返回 500 错误","action":"05_生气"}'
+```
+
+**Python**：
+```python
+import urllib.request, json
+
+req = urllib.request.Request(
+    "http://127.0.0.1:19820/notify",
+    data=json.dumps({"title": "AI 任务完成", "body": "代码重构已结束"}).encode("utf-8"),
+    headers={"Content-Type": "application/json; charset=utf-8"},
+    method="POST",
+)
+urllib.request.urlopen(req, timeout=3)
+```
+
+---
+
+## 二、 Windows 系统通知接管接入
+
+客户端内置 WinRT `UserNotificationListener` 监听模块（`src-tauri/src/win_notify.rs`）：
+
+1. **自动/手动启用**：启动时若系统已授权会自动开始监听；也可右键系统托盘图标点击 **「开启 Windows 通知接管」**。
+2. **自定义路由规则**：点击悬浮快捷栏 `⚙️` 或托盘 **「设置与通知规则」** 打开设置面板：
+   - 可增删改关键词规则（多个关键词用 `|` 分隔，例如 `报错|失败|error|告警` → `05_生气`）；
+   - 规则同样适用于未显式指定 `action` 的 `/notify` 请求。
+3. **静默原生横幅（可选）**：如需完全用小金替代原生弹窗，可在 Windows「设置 → 通知」中关闭对应应用的横幅显示，仅保留通知中心记录。
+4. **严格权限环境（Sparse Package）**：若在要求包身份的 Windows 环境运行，可使用 `apps/pet-desktop/src-tauri/msix/AppxManifest.xml` 与 `Register-SparsePackage.ps1` 注册本地包身份。
+
+---
+
+## 三、 自定义角色包（`.petpack`）接入
+
+### 1. 标准 `.petpack` 包结构（ZIP 归档）
+
+```text
+my-pet.petpack
+├── manifest.json
+└── frames/
+    ├── 00_待机/
+    │   ├── frame_1.webp
+    │   └── ...
+    ├── 01_吃饭/
+    └── ...
+```
+
+`manifest.json` 规范：
+```json
+{
+  "schemaVersion": "1.0",
+  "id": "liudeng-xiaojin",
+  "name": "小金（留灯所）",
+  "canvasSize": [340, 340],
+  "states": {
+    "00_待机": {
+      "dir": "frames/00_待机",
+      "frames": ["frame_1.webp", "frame_2.webp", "frame_3.webp", "frame_4.webp"],
+      "durationsMs": [1800, 140, 160, 200],
+      "loop": true
+    }
+  }
+}
+```
+
+### 2. 手把手制作角色动画教程（从零到 `.petpack`）
+
+仓库已沉淀全套脚本与 Prompt 模版（深度避坑细节另见 [pet-animation-pipeline-sop.md](file:///F:/gogog/liudeng-ip/docs/pet-animation-pipeline-sop.md)）：
+- Prompt 模版库：[action_prompts.json](file:///F:/gogog/liudeng-ip/scripts/action_prompts.json)
+- 处理与打包 CLI：[build_pet_pack.py](file:///F:/gogog/liudeng-ip/scripts/build_pet_pack.py)
+
+#### 第 1 步：准备 1 张基准参考图
+- 选一张**未缩放、清晰、干净的单角色全身正面图**（如果是多视图设定图，确保背景干净、不要带大面积复杂街道场景稀释注意力）。
+- **切忌拿 AI 二次生成的图往后接力**，每多传一代画风和纹理细节就会漂移一次。
+
+#### 第 2 步：导出 9 组动作的标准 Prompt
+直接运行脚本即可打印 9 组动作的现成 Prompt；如果要做自己的新角色，可通过 `--style` 替换角色外貌与画风描述：
+
+```powershell
+# 使用默认角色（小金）模版输出 Prompt
+python scripts/build_pet_pack.py prompts
+
+# 替换为自定义角色特征
+python scripts/build_pet_pack.py prompts --style "一只橘白相间的小猫，圆脸大眼，水彩手绘插画风，深棕色细轮廓线"
+```
+
+#### 第 3 步：生成精灵图（Sprite Sheet）
+把上一步的 Prompt + 你的基准参考图喂给支持参考图的生图工具（如即梦、可灵、uTools AI 生图等）：
+- **网格与比例建议**：
+  - `00_待机`：用 **`2×2`（4 帧，宽高比 `1:1`）**，待机微动最稳；
+  - 其余 8 组动作（`01_吃饭` ~ `08_走路`）：推荐 **`3×2`（6 帧，宽高比 `3:2`）**，单格像素高、动作过渡顺滑且不容易崩。
+- **防跑偏要点**：
+  1. 背景必须是**纯白（`#FFFFFF`）**，明确写明“无网格线、无边框、无文字、无地面阴影”；
+  2. 避开强先验物体名词（例如写“纸灯笼”容易被画成圆灯笼），改用几何与材质描述；
+  3. 手持道具（如饭碗）避免纯白，改用浅米色/浅灰，防止后续抠图误伤。
+
+#### 第 4 步：去背、切分与防抖对齐
+生成整张精灵图后，用脚本一键切分成 `340×340` 透明 `.webp` 并按**躯干质心**对齐（防止单边伸手/抬脚导致播放时身体左右横跳）：
+
+```powershell
+# 方式 A：纯白底精灵图，直接加 --flood-bg 从画布外围泛洪去背（不伤内部白色像素）
+python scripts/build_pet_pack.py slice --src sheet_eat.png --out my_imgs/01_吃饭 --rows 2 --cols 3 --flood-bg
+
+# 方式 B：如果已先用 AI 去背工具抠好整张透明 PNG，则不加 --flood-bg
+python scripts/build_pet_pack.py slice --src sheet_idle_nobg.png --out my_imgs/00_待机 --rows 2 --cols 2
+```
+
+#### 第 5 步：质检与优中选优
+打开切分输出目录检查每帧透明图（或参考 `poc-pet-animation/xiaojin-pack/preview.html` 做本地动效预览）：
+- 确认每帧四肢/道具完整、脚底不缺件、边缘无白边杂点；
+- 若 6 帧中偶有 1 帧瑕疵，可删掉瑕疵帧并按 `frame_1.webp` ~ `frame_N.webp` 重新编号，或单独重抽该动作。
+
+#### 第 6 步：打包为 `.petpack` 或同步到 uTools
+
+```powershell
+# 打包为标准 .petpack（自动读取 action_prompts.json 中的帧时长配置）
+python scripts/build_pet_pack.py pack --imgs my_imgs --out dist/my-pet.petpack --id my-pet --name "我的宠物"
+
+# 可选：同步映射为 uTools 鱼宠插件目录格式（4 帧待机 / 5 帧动作）
+python scripts/build_pet_pack.py export-fish --imgs my_imgs --fish-imgs F:\mycode\aibotnote\apps\fish-pet\imgs
+```
+
+### 3. 热切换与还原
+
+- **热切换**：直接将 `.petpack` 文件拖放到桌面小金身上，客户端会自动解压至本地数据目录并切换形象。
+- **还原默认**：右键系统托盘选择 **「恢复默认小金」**。
+
+---
+
+## 四、 客户端安装与本地构建
+
+- **Windows 安装包**：`apps/pet-desktop/src-tauri/target/release/bundle/nsis/XiaojinPet_0.1.0_x64-setup.exe`
+- **免安装可执行文件**：`apps/pet-desktop/src-tauri/target/release/pet-desktop.exe`
+- **本地开发与打包命令**：
+  ```powershell
+  cd apps/pet-desktop
+  npm install
+  npm run tauri dev                    # 开发调试
+  npm run tauri build -- --bundles nsis  # 编译安装包
+  ```

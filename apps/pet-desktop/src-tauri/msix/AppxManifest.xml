@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  IgnorableNamespaces="uap uap3 rescap desktop6">
+  <Identity
+    Name="Liudeng.XiaojinPet"
+    Publisher="CN=LiudengDev"
+    Version="0.1.0.0" />
+  <Properties>
+    <DisplayName>小金桌面伴侣</DisplayName>
+    <PublisherDisplayName>Liudeng</PublisherDisplayName>
+    <Logo>icons\icon.png</Logo>
+    <uap10:AllowExternalContent xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">true</uap10:AllowExternalContent>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="zh-cn" />
+  </Resources>
+  <Applications>
+    <Application Id="XiaojinPet" Executable="pet-desktop.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="小金桌面伴侣"
+        Description="AI 个性化桌面角色与智能提醒官"
+        BackgroundColor="transparent"
+        Square150x150Logo="icons\icon.png"
+        Square44x44Logo="icons\icon.png" />
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <uap3:Capability Name="userNotificationListener" />
+  </Capabilities>
+</Package>

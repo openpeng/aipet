@@ -1,0 +1,214 @@
+{
+  "schemaVersion": "1.0",
+  "id": "liudeng-xiaojin",
+  "name": "小金（留灯所）",
+  "canvasSize": [
+    340,
+    340
+  ],
+  "states": {
+    "00_待机": {
+      "label": "待机",
+      "group": "日常",
+      "quickBar": true,
+      "dir": "frames/00_待机",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp"
+      ],
+      "durationsMs": [
+        1800,
+        140,
+        160,
+        200
+      ],
+      "loop": true
+    },
+    "01_吃饭": {
+      "label": "干饭",
+      "group": "日常",
+      "quickBar": false,
+      "dir": "frames/01_吃饭",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        320,
+        220,
+        280,
+        260,
+        220,
+        320
+      ],
+      "loop": true
+    },
+    "02_睡觉": {
+      "label": "睡觉",
+      "group": "日常",
+      "quickBar": false,
+      "dir": "frames/02_睡觉",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        450,
+        350,
+        450,
+        450,
+        400,
+        450
+      ],
+      "loop": true
+    },
+    "03_开心": {
+      "label": "开心",
+      "group": "情绪",
+      "quickBar": false,
+      "dir": "frames/03_开心",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        220,
+        200,
+        260,
+        200,
+        220,
+        280
+      ],
+      "loop": true
+    },
+    "04_挨打": {
+      "label": "委屈",
+      "group": "情绪",
+      "quickBar": false,
+      "dir": "frames/04_挨打",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        180,
+        220,
+        240,
+        220,
+        320,
+        260
+      ],
+      "loop": true
+    },
+    "05_生气": {
+      "label": "生气",
+      "group": "情绪",
+      "quickBar": false,
+      "dir": "frames/05_生气",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        260,
+        180,
+        260,
+        260,
+        200,
+        280
+      ],
+      "loop": true
+    },
+    "06_我是最牛的AI": {
+      "label": "最牛AI",
+      "group": "互动",
+      "quickBar": false,
+      "dir": "frames/06_我是最牛的AI",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        280,
+        240,
+        360,
+        240,
+        280,
+        300
+      ],
+      "loop": true
+    },
+    "07_跳舞": {
+      "label": "跳舞",
+      "group": "互动",
+      "quickBar": false,
+      "dir": "frames/07_跳舞",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        200,
+        180,
+        200,
+        180,
+        200,
+        220
+      ],
+      "loop": true
+    },
+    "08_走路": {
+      "label": "巡逻",
+      "group": "日常",
+      "quickBar": true,
+      "dir": "frames/08_走路",
+      "frames": [
+        "frame_1.webp",
+        "frame_2.webp",
+        "frame_3.webp",
+        "frame_4.webp",
+        "frame_5.webp",
+        "frame_6.webp"
+      ],
+      "durationsMs": [
+        140,
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true
+    }
+  }
+}

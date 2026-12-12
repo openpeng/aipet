@@ -1,0 +1,356 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.pet-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 34px;
+  box-sizing: border-box;
+}
+
+.bubble {
+  position: absolute;
+  top: 8px;
+  max-width: 315px;
+  background: rgba(24, 28, 37, 0.94);
+  color: #f7f4eb;
+  border: 1px solid rgba(246, 185, 92, 0.5);
+  border-radius: 14px;
+  padding: 9px 28px 9px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  pointer-events: auto;
+  animation: popIn 0.18s ease-out;
+}
+
+.bubble-title {
+  font-weight: 600;
+  color: #f6b95c;
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.bubble-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: #9aa4b2;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.bubble-close:hover {
+  color: #ffffff;
+}
+
+.pomo-pill {
+  position: absolute;
+  top: 66px;
+  background: rgba(246, 185, 92, 0.95);
+  color: #181b22;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 10px;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.pet-stage {
+  position: relative;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.pet-stage:active {
+  cursor: grabbing;
+}
+
+.pet-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.quick-bar {
+  position: absolute;
+  bottom: 4px;
+  display: flex;
+  gap: 4px;
+  background: rgba(24, 27, 34, 0.88);
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: auto;
+}
+
+.pet-root:hover .quick-bar {
+  opacity: 1;
+}
+
+.quick-bar button {
+  background: transparent;
+  border: none;
+  color: #e6eaf2;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.quick-bar button:hover,
+.quick-bar button.active {
+  background: #f6b95c;
+  color: #181b22;
+  font-weight: 600;
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Settings Window UI */
+.settings-page {
+  min-height: 100vh;
+  background: #14171f;
+  color: #eef1f6;
+  padding: 20px 22px 28px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.settings-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.settings-sub {
+  font-size: 12px;
+  color: #9aa4b2;
+  margin-top: 2px;
+}
+
+.settings-toast {
+  background: rgba(246, 185, 92, 0.16);
+  color: #f6b95c;
+  border: 1px solid rgba(246, 185, 92, 0.4);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.settings-card {
+  background: #1d212c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-card h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f6b95c;
+}
+
+.card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.setting-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.row-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.row-desc {
+  font-size: 11px;
+  color: #8c96a6;
+  margin-top: 2px;
+}
+
+.scale-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scale-controls input[type="range"] {
+  width: 96px;
+  accent-color: #f6b95c;
+}
+
+.btn {
+  background: #2b3140;
+  color: #e6eaf2;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn.active {
+  background: #f6b95c;
+  color: #181b22;
+  border-color: #f6b95c;
+  font-weight: 600;
+}
+
+.btn.danger {
+  color: #ff8e8e;
+  border-color: rgba(255, 142, 142, 0.3);
+}
+
+.status-line {
+  font-size: 12px;
+  color: #cfd6e2;
+}
+
+.webhook-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #14171f;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.webhook-box code {
+  font-size: 12px;
+  color: #f6b95c;
+}
+
+.rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rule-item {
+  display: grid;
+  grid-template-columns: 20px 1.4fr 0.9fr 1fr 34px;
+  gap: 6px;
+  align-items: center;
+}
+
+.input {
+  background: #14171f;
+  color: #eef1f6;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+/* Multi-level grouped action menu */
+.action-popover {
+  position: absolute;
+  bottom: 38px;
+  display: flex;
+  background: rgba(24, 28, 37, 0.96);
+  border: 1px solid rgba(246, 185, 92, 0.35);
+  border-radius: 12px;
+  padding: 6px;
+  gap: 6px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  pointer-events: auto;
+  z-index: 20;
+  animation: popIn 0.14s ease-out;
+}
+
+.popover-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  padding-right: 6px;
+  min-width: 68px;
+}
+
+.popover-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(56px, auto));
+  gap: 4px;
+  align-content: start;
+}
+
+.group-btn,
+.item-btn {
+  background: transparent;
+  border: none;
+  color: #e6eaf2;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.group-btn:hover,
+.group-btn.active,
+.item-btn:hover,
+.item-btn.active {
+  background: #f6b95c;
+  color: #181b22;
+  font-weight: 600;
+}
+
+.group-btn .arrow {
+  opacity: 0.7;
+  font-size: 12px;
+}

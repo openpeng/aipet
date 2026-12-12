@@ -1,0 +1,28 @@
+# Build & runtime artifacts
+node_modules/
+apps/pet-desktop/dist/
+apps/pet-desktop/src-tauri/target/
+apps/pet-desktop/src-tauri/gen/
+*.msix
+*.log
+.DS_Store
+Thumbs.db
+
+# Unrelated liudeng-ip archive & media folders
+/archive/
+/assets/
+/production/
+/releases/
+/requests/
+/index.html
+/scripts/asset-paths.json
+/scripts/validate-liudeng.cjs
+
+# Intermediate POC scratch outputs (keep dist/xiaojin-v1.petpack)
+/poc-pet-animation/raw/
+/poc-pet-animation/guides/
+/poc-pet-animation/imgs/
+/poc-pet-animation/xiaojin-pack/
+/poc-pet-animation/*.png
+/poc-pet-animation/*.webp
+/poc-pet-animation/preview.html
