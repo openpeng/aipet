@@ -51,3 +51,23 @@ export function groupActionItems(items: ActionItem[]): Record<string, ActionItem
   }
   return grouped;
 }
+
+export interface InstalledPack {
+  id: string;
+  name: string;
+  author: string;
+  cover?: string | null;
+  actionCount: number;
+  active: boolean;
+  bundled: boolean;
+}
+
+/** 市场目录条目：{ packs: MarketPack[] } 或直接数组 */
+export interface MarketPack {
+  id?: string;
+  name: string;
+  author?: string;
+  cover?: string;
+  url: string;
+  description?: string;
+}

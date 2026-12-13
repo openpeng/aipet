@@ -243,6 +243,29 @@ python scripts/build_pet_pack.py export-fish --imgs my_imgs --fish-imgs F:\mycod
 - **热切换**：直接将 `.petpack` 文件拖放到桌面小金身上，客户端会自动解压至本地数据目录并切换形象。
 - **还原默认**：右键系统托盘选择 **「恢复默认小金」**。
 
+### 4. 皮肤库与皮肤市场
+
+- **皮肤库**：设置窗「皮肤库」列出内置包与全部已导入包，可直接切换或删除；切换后桌面立即生效，重启后保留。
+- **皮肤市场**：填入一个 JSON 目录地址后刷新，即可看到可选皮肤并一键安装。目录格式：
+
+```json
+{
+  "packs": [
+    {
+      "name": "小金",
+      "author": "留灯所",
+      "cover": "https://example.com/cover.webp",
+      "url": "https://example.com/xiaojin.petpack",
+      "description": "默认角色"
+    }
+  ]
+}
+```
+
+- **从链接安装**：也可以直接粘贴 `.petpack` 直链，下载后自动导入并切换。
+- **实现口径**：下载走系统 `curl`（Windows 10+ 自带），只允许 `http(s)`，单包上限 50MB；导入复用拖入逻辑（`import_petpack_zip`），不会另起一套解包代码。
+- **可选元数据**：`author`、`cover`（相对包根目录的图片）、`license` 写在 `manifest.json` 里，皮肤库与市场会展示作者与封面。
+
 ---
 
 ## 四、 客户端安装与本地构建

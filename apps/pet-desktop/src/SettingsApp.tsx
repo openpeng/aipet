@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AppSettings, NotifyRule, isQuietNow } from "./state/settings";
+import { InstalledPack, MarketPack } from "./state/petMachine";
 
 interface ActionMeta {
   id: string;
@@ -29,8 +30,71 @@ export default function SettingsApp() {
   const [actions, setActions] = useState<ActionMeta[]>([]);
   const [winStatus, setWinStatus] = useState<WinNotifyStatus | null>(null);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [packs, setPacks] = useState<InstalledPack[]>([]);
+  const [catalog, setCatalog] = useState<MarketPack[]>([]);
+  const [installUrl, setInstallUrl] = useState("");
+  const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
+
+  const refreshPacks = () => {
+    invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
+  };
+
+  const switchPack = async (id: string) => {
+    try {
+      await invoke("activate_pack", { id });
+      refreshPacks();
+      flash("已切换皮肤，桌面上立刻生效");
+    } catch (err) {
+      flash(`切换失败: ${err}`);
+    }
+  };
+
+  const removePack = async (id: string) => {
+    try {
+      await invoke("delete_pack", { id });
+      refreshPacks();
+      flash("已删除该皮肤");
+    } catch (err) {
+      flash(`删除失败: ${err}`);
+    }
+  };
+
+  const loadCatalog = async () => {
+    if (!settings?.marketUrl.trim()) {
+      flash("先填写市场目录地址");
+      return;
+    }
+    setBusy(true);
+    try {
+      const text = await invoke<string>("fetch_market_catalog", { url: settings.marketUrl });
+      const parsed = JSON.parse(text) as MarketPack[] | { packs?: MarketPack[] };
+      const list = Array.isArray(parsed) ? parsed : parsed.packs ?? [];
+      const valid = list.filter((item) => item && typeof item.url === "string");
+      setCatalog(valid);
+      flash(valid.length > 0 ? `目录里有 ${valid.length} 个皮肤` : "目录是空的");
+    } catch (err) {
+      flash(`目录加载失败: ${err}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const installFromUrl = async (url: string) => {
+    if (!url.trim()) return;
+    setBusy(true);
+    try {
+      const info = await invoke<{ name: string }>("install_pack_from_url", { url });
+      refreshPacks();
+      setInstallUrl("");
+      flash(`已安装并切换：${info.name}`);
+    } catch (err) {
+      flash(`安装失败: ${err}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const refreshMemories = () => {
     invoke<MemoryItem[]>("memory_list").then(setMemories).catch(() => {});
@@ -51,13 +115,19 @@ export default function SettingsApp() {
     invoke<ActionMeta[]>("get_active_actions").then(setActions).catch(console.error);
     invoke<WinNotifyStatus>("get_win_notify_status").then(setWinStatus).catch(console.error);
     refreshMemories();
+    refreshPacks();
 
     let unlisten: (() => void) | undefined;
+    let unlistenPack: (() => void) | undefined;
     listen<ActionMeta[]>("actions-updated", (ev) => setActions(ev.payload)).then((fn) => {
       unlisten = fn;
     });
+    listen("pack-changed", () => refreshPacks()).then((fn) => {
+      unlistenPack = fn;
+    });
     return () => {
       if (unlisten) unlisten();
+      if (unlistenPack) unlistenPack();
     };
   }, []);
 
@@ -197,6 +267,129 @@ export default function SettingsApp() {
             checked={settings.muted}
             onChange={(e) => persist({ ...settings, muted: e.target.checked })}
           />
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <div className="card-head">
+          <h2>皮肤库</h2>
+          <button className="btn" onClick={refreshPacks}>
+            刷新
+          </button>
+        </div>
+        <div className="pack-grid">
+          {packs.map((pack) => (
+            <div key={pack.id} className={pack.active ? "pack-card active" : "pack-card"}>
+              <div className="pack-cover">
+                {pack.cover ? (
+                  <img src={pack.cover} alt={pack.name} loading="lazy" />
+                ) : (
+                  <span className="row-desc">无预览</span>
+                )}
+              </div>
+              <div className="pack-info">
+                <div className="pack-name">
+                  {pack.name}
+                  {pack.active && <span className="pack-badge">使用中</span>}
+                </div>
+                <div className="row-desc">
+                  {pack.bundled ? "内置" : pack.author || "自定义"}
+                  {pack.actionCount > 0 ? ` · ${pack.actionCount} 个动作` : ""}
+                </div>
+              </div>
+              <div className="pack-actions">
+                {!pack.active && (
+                  <button className="btn active" onClick={() => switchPack(pack.id)}>
+                    使用
+                  </button>
+                )}
+                {!pack.bundled && (
+                  <button className="btn danger" onClick={() => removePack(pack.id)}>
+                    删除
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="row-desc">
+          把 .petpack 拖到桌面小金身上即可导入；导入后在上面的列表里随时切换。
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <div className="card-head">
+          <h2>皮肤市场</h2>
+          <button className="btn" onClick={loadCatalog} disabled={busy}>
+            刷新目录
+          </button>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">市场目录地址</div>
+            <div className="row-desc">
+              指向一个 JSON：packs 数组，每条含 name / author / cover / url；留空则不启用
+            </div>
+          </div>
+          <input
+            className="input"
+            style={{ width: 220 }}
+            placeholder="https://…/petshop.json"
+            value={settings.marketUrl}
+            onChange={(e) => setSettings({ ...settings, marketUrl: e.target.value })}
+            onBlur={() => persist(settings)}
+          />
+        </div>
+
+        {catalog.length > 0 && (
+          <div className="pack-grid">
+            {catalog.map((item, idx) => (
+              <div key={`${item.url}-${idx}`} className="pack-card">
+                <div className="pack-cover">
+                  {item.cover ? (
+                    <img src={item.cover} alt={item.name} loading="lazy" />
+                  ) : (
+                    <span className="row-desc">无预览</span>
+                  )}
+                </div>
+                <div className="pack-info">
+                  <div className="pack-name">{item.name}</div>
+                  <div className="row-desc">
+                    {item.author || "未知作者"}
+                    {item.description ? ` · ${item.description}` : ""}
+                  </div>
+                </div>
+                <div className="pack-actions">
+                  <button className="btn active" disabled={busy} onClick={() => installFromUrl(item.url)}>
+                    安装
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="setting-row">
+          <div>
+            <div className="row-title">从链接安装</div>
+            <div className="row-desc">直接填 .petpack 直链，下载后自动导入并切换</div>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              className="input"
+              style={{ width: 220 }}
+              placeholder="https://…/xiaojin.petpack"
+              value={installUrl}
+              onChange={(e) => setInstallUrl(e.target.value)}
+            />
+            <button
+              className="btn active"
+              disabled={busy || !installUrl.trim()}
+              onClick={() => installFromUrl(installUrl)}
+            >
+              安装
+            </button>
+          </div>
         </div>
       </section>
 

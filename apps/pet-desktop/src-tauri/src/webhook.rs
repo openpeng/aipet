@@ -257,15 +257,38 @@ fn handle_client(
                 let target = base_dir.join(rel_path);
                 if target.is_file() {
                     if let Ok(bytes) = fs::read(&target) {
-                        let ctype = if target.extension().and_then(|s| s.to_str()) == Some("json") {
-                            "application/json; charset=utf-8"
-                        } else if target.extension().and_then(|s| s.to_str()) == Some("webp") {
-                            "image/webp"
-                        } else {
-                            "application/octet-stream"
-                        };
+                        let ctype = content_type_for(&target);
                         let _ = write_response(&mut stream, "200 OK", ctype, &bytes);
                         return;
+                    }
+                }
+            }
+        }
+        let _ = write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+        return;
+    }
+
+    // 皮肤库资源：/petpack/lib/<pack-id>/<relative-path>
+    if method == "GET" && raw_path.starts_with("/petpack/lib/") {
+        let rest = raw_path.trim_start_matches("/petpack/lib/");
+        if let Some((pack_id, rel)) = rest.split_once('/' ) {
+            let safe_id = !pack_id.is_empty()
+                && pack_id.len() <= 64
+                && pack_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if safe_id {
+                let rel_path = PathBuf::from(url_decode(rel));
+                if !rel_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    let target = pack_state.packs_root.join(pack_id).join(rel_path);
+                    if target.is_file() {
+                        if let Ok(bytes) = fs::read(&target) {
+                            let _ = write_response(&mut stream, "200 OK", content_type_for(&target), &bytes);
+                            return;
+                        }
                     }
                 }
             }
@@ -296,6 +319,23 @@ fn write_response(
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+fn content_type_for(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) {
+        Some(ext) => match ext.as_str() {
+            "json" => "application/json; charset=utf-8",
+            "webp" => "image/webp",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "svg" => "image/svg+xml",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "ogg" => "audio/ogg",
+            _ => "application/octet-stream",
+        },
+        None => "application/octet-stream",
+    }
 }
 
 fn url_decode(input: &str) -> String {

@@ -28,6 +28,8 @@ export interface AppSettings {
   pomodoroEndsAt?: number | null;
   /** 记忆开关 */
   memoryEnabled: boolean;
+  /** 皮肤市场目录地址（JSON） */
+  marketUrl: string;
   rules: NotifyRule[];
 }
 
@@ -44,6 +46,7 @@ export const SETTINGS_FALLBACK: AppSettings = {
   dndStart: "23:00",
   dndEnd: "07:30",
   memoryEnabled: true,
+  marketUrl: "",
   rules: [],
 };
 

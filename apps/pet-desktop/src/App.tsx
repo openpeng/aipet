@@ -652,6 +652,21 @@ export default function App() {
       }
     }).then((fn) => unlisteners.push(fn));
 
+    // 皮肤切换（设置窗口或托盘触发）
+    listen<string>("pack-changed", async (event) => {
+      const id = event.payload;
+      const custom = Boolean(id) && id !== "__bundled__";
+      await loadManifestFromBase(custom ? `${WEBHOOK_BASE}/petpack/active` : "/petpack/xiaojin");
+      setPatrolEnabled(false);
+      setCurrentAction("00_待机");
+      enqueueBubble({
+        title: "皮肤已切换",
+        body: custom ? "换好了，看看合不合身。" : "已回到内置的小金。",
+        ttlMs: 3200,
+        kind: "notify",
+      });
+    }).then((fn) => unlisteners.push(fn));
+
     // Drag & drop .petpack hot-reload
     getCurrentWindow()
       .onDragDropEvent(async (event) => {

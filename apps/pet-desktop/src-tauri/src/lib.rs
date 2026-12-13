@@ -6,7 +6,7 @@ mod win_notify;
 mod window_ctrl;
 
 use memory::{MemoryItem, MemoryState};
-use petpack::{import_petpack_zip, ActionMeta, PetPackInfo, PetPackState};
+use petpack::{import_petpack_zip, ActionMeta, InstalledPack, PetPackInfo, PetPackState};
 use settings::{AppSettings, SettingsState};
 use std::{
     path::PathBuf,
@@ -71,6 +71,7 @@ fn import_petpack(
 ) -> Result<PetPackInfo, String> {
     let info = import_petpack_zip(&PathBuf::from(path), &state)?;
     let _ = app.emit("actions-updated", &info.actions);
+    let _ = app.emit("pack-changed", &info.id);
     let _ = refresh_tray(&app, &state);
     Ok(info)
 }
@@ -82,8 +83,134 @@ fn reset_bundled_petpack(
 ) -> Result<(), String> {
     let actions = state.reset_to_bundled();
     let _ = app.emit("actions-updated", &actions);
+    let _ = app.emit("pack-changed", "");
     let _ = refresh_tray(&app, &state);
     Ok(())
+}
+
+#[tauri::command]
+fn list_packs(state: State<'_, Arc<PetPackState>>) -> Vec<InstalledPack> {
+    state.list_packs(webhook::WEBHOOK_PORT)
+}
+
+#[tauri::command]
+fn activate_pack(
+    app: tauri::AppHandle,
+    id: String,
+    state: State<'_, Arc<PetPackState>>,
+) -> Result<Vec<ActionMeta>, String> {
+    let actions = state.activate_pack(&id)?;
+    let _ = app.emit("actions-updated", &actions);
+    let _ = app.emit("pack-changed", &id);
+    let _ = refresh_tray(&app, &state);
+    Ok(actions)
+}
+
+#[tauri::command]
+fn delete_pack(
+    app: tauri::AppHandle,
+    id: String,
+    state: State<'_, Arc<PetPackState>>,
+) -> Result<(), String> {
+    state.delete_pack(&id)?;
+    let actions = state.get_actions();
+    let _ = app.emit("actions-updated", &actions);
+    let _ = app.emit("pack-changed", "");
+    let _ = refresh_tray(&app, &state);
+    Ok(())
+}
+
+fn ensure_http_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Ok(trimmed)
+    } else {
+        Err("只支持 http(s) 链接".to_string())
+    }
+}
+
+/// 用系统 curl 取文本（Windows 10+ 自带），避免给应用加一整套 TLS 依赖。
+fn http_get_text(url: &str) -> Result<String, String> {
+    let target = ensure_http_url(url)?;
+    let out = std::process::Command::new("curl")
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "5242880",
+            "--proto",
+            "=https,http",
+            "--proto-redir",
+            "=https,http",
+            target,
+        ])
+        .output()
+        .map_err(|e| format!("系统缺少 curl 或无法启动: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("获取失败: {}", err.trim()));
+    }
+    String::from_utf8(out.stdout).map_err(|_| "返回内容不是有效的 UTF-8 文本".to_string())
+}
+
+fn download_to_temp(url: &str) -> Result<PathBuf, String> {
+    let target = ensure_http_url(url)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("xiaojin-pack-{stamp}.petpack"));
+    let status = std::process::Command::new("curl")
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            "52428800",
+            "--proto",
+            "=https,http",
+            "--proto-redir",
+            "=https,http",
+            "-o",
+        ])
+        .arg(&tmp)
+        .arg(target)
+        .status()
+        .map_err(|e| format!("系统缺少 curl 或无法启动: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("下载失败，请检查链接或网络".to_string());
+    }
+    Ok(tmp)
+}
+
+#[tauri::command]
+fn fetch_market_catalog(url: String) -> Result<String, String> {
+    http_get_text(&url)
+}
+
+#[tauri::command]
+fn install_pack_from_url(
+    app: tauri::AppHandle,
+    url: String,
+    state: State<'_, Arc<PetPackState>>,
+) -> Result<PetPackInfo, String> {
+    let tmp = download_to_temp(&url)?;
+    let result = import_petpack_zip(&tmp, &state);
+    let _ = std::fs::remove_file(&tmp);
+    let info = result?;
+    let _ = app.emit("actions-updated", &info.actions);
+    let _ = app.emit("pack-changed", &info.id);
+    let _ = refresh_tray(&app, &state);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -354,6 +481,11 @@ pub fn run() {
             reset_bundled_petpack,
             get_active_actions,
             get_active_pack_id,
+            list_packs,
+            activate_pack,
+            delete_pack,
+            fetch_market_catalog,
+            install_pack_from_url,
             get_win_notify_status,
             enable_win_notify,
             get_settings,

@@ -26,17 +26,21 @@ pub struct PetPackInfo {
     pub actions: Vec<ActionMeta>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawStateEntry {
     label: Option<String>,
     group: Option<String>,
+    dir: Option<String>,
+    frames: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawManifest {
     id: Option<String>,
     name: Option<String>,
+    author: Option<String>,
+    cover: Option<String>,
     states: Option<BTreeMap<String, RawStateEntry>>,
 }
 
@@ -227,4 +231,206 @@ pub fn import_petpack_zip(zip_path: &Path, state: &PetPackState) -> Result<PetPa
         dir: dest_dir,
         actions,
     })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPack {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub cover: Option<String>,
+    pub action_count: usize,
+    pub active: bool,
+    pub bundled: bool,
+}
+
+pub const BUNDLED_PACK_ID: &str = "__bundled__";
+
+fn first_frame_rel(manifest: &RawManifest) -> Option<String> {
+    let states = manifest.states.as_ref()?;
+    let (_, entry) = states.iter().next()?;
+    let dir = entry.dir.as_deref()?;
+    let frame = entry.frames.as_ref()?.first()?;
+    Some(format!("{dir}/{frame}"))
+}
+
+fn safe_pack_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl PetPackState {
+    /// 已安装皮肤列表：内置包在第一位，其余按目录名排序。
+    pub fn list_packs(&self, webhook_port: u16) -> Vec<InstalledPack> {
+        let active_id = self.get_active_id();
+        let mut packs = Vec::new();
+
+        // 内置包（文件在应用静态资源里，用相对路径即可）
+        if let Ok(bundled) = serde_json::from_str::<RawManifest>(BUNDLED_MANIFEST_JSON) {
+            let name = bundled.name.clone().unwrap_or_else(|| "小金".to_string());
+            let author = bundled.author.clone().unwrap_or_default();
+            let cover = bundled
+                .cover
+                .clone()
+                .or_else(|| first_frame_rel(&bundled))
+                .map(|rel| format!("/petpack/xiaojin/{rel}"));
+            packs.push(InstalledPack {
+                id: BUNDLED_PACK_ID.to_string(),
+                name,
+                author,
+                cover,
+                action_count: parse_actions_from_manifest(BUNDLED_MANIFEST_JSON).len(),
+                active: active_id.is_none(),
+                bundled: true,
+            });
+        }
+
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&self.packs_root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort();
+
+        for dir in dirs {
+            let Ok(text) = fs::read_to_string(dir.join("manifest.json")) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<RawManifest>(&text) else {
+                continue;
+            };
+            let id = match dir.file_name().and_then(|n| n.to_str()) {
+                Some(id) if safe_pack_id(id) => id.to_string(),
+                _ => continue,
+            };
+            let actions = parse_actions_from_manifest(&text);
+            if actions.is_empty() {
+                continue;
+            }
+            let name = parsed.name.clone().unwrap_or_else(|| id.clone());
+            let author = parsed.author.clone().unwrap_or_default();
+            let cover = parsed
+                .cover
+                .clone()
+                .or_else(|| first_frame_rel(&parsed))
+                .map(|rel| format!("http://127.0.0.1:{webhook_port}/petpack/lib/{id}/{rel}"));
+            packs.push(InstalledPack {
+                id: id.clone(),
+                name,
+                author,
+                cover,
+                action_count: actions.len(),
+                active: active_id.as_deref() == Some(id.as_str()),
+                bundled: false,
+            });
+        }
+
+        packs
+    }
+
+    pub fn activate_pack(&self, id: &str) -> Result<Vec<ActionMeta>, String> {
+        if id == BUNDLED_PACK_ID || id.is_empty() {
+            return Ok(self.reset_to_bundled());
+        }
+        if !safe_pack_id(id) {
+            return Err("无效的皮肤 id".to_string());
+        }
+        let dir = self.packs_root.join(id);
+        let text = fs::read_to_string(dir.join("manifest.json"))
+            .map_err(|_| "皮肤不存在或缺少 manifest.json".to_string())?;
+        let actions = parse_actions_from_manifest(&text);
+        if actions.is_empty() {
+            return Err("这个皮肤没有可用的动作".to_string());
+        }
+        let parsed = serde_json::from_str::<RawManifest>(&text).ok();
+        let name = parsed
+            .as_ref()
+            .and_then(|p| p.name.clone())
+            .unwrap_or_else(|| id.to_string());
+
+        self.set_active_dir(Some(dir.clone()));
+        self.set_actions(actions.clone());
+        if let Ok(mut g) = self.active_id.lock() {
+            *g = Some(id.to_string());
+        }
+        self.persist_active(id, &name, &dir);
+        Ok(actions)
+    }
+
+    pub fn delete_pack(&self, id: &str) -> Result<(), String> {
+        if !safe_pack_id(id) {
+            return Err("无效的皮肤 id".to_string());
+        }
+        if self.get_active_id().as_deref() == Some(id) {
+            self.reset_to_bundled();
+        }
+        let dir = self.packs_root.join(id);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("删除失败: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("xiaojin-test-{tag}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn rejects_unsafe_ids() {
+        assert!(!safe_pack_id("../evil"));
+        assert!(!safe_pack_id("a/b"));
+        assert!(!safe_pack_id(""));
+        assert!(safe_pack_id("ok-1_2"));
+    }
+
+    #[test]
+    fn list_activate_and_restore_pack() {
+        let root = temp_root("pack");
+        let _ = fs::remove_dir_all(&root);
+        let pack_dir = root.join("packs").join("testpack");
+        fs::create_dir_all(pack_dir.join("frames")).unwrap();
+        fs::write(
+            pack_dir.join("manifest.json"),
+            r#"{"id":"testpack","name":"测试包","author":"me","states":{"00_待机":{"dir":"frames/idle","frames":["f1.webp"]}}}"#,
+        )
+        .unwrap();
+
+        let state = PetPackState::new(root.join("packs"), root.join("active.json"));
+        let packs = state.list_packs(19820);
+        assert!(packs.iter().any(|p| p.bundled && p.active));
+        let found = packs.iter().find(|p| p.id == "testpack").expect("installed pack");
+        assert_eq!(found.name, "测试包");
+        assert_eq!(found.author, "me");
+        assert!(found.cover.is_some());
+
+        state.activate_pack("testpack").unwrap();
+        let packs = state.list_packs(19820);
+        assert!(packs.iter().find(|p| p.id == "testpack").unwrap().active);
+        assert!(!packs.iter().find(|p| p.bundled).unwrap().active);
+
+        // 重启后仍是这个皮肤
+        let restarted = PetPackState::new(root.join("packs"), root.join("active.json"));
+        assert_eq!(restarted.get_active_id().as_deref(), Some("testpack"));
+
+        // 切回内置并删除
+        restarted.activate_pack(BUNDLED_PACK_ID).unwrap();
+        assert!(restarted.get_active_id().is_none());
+        restarted.delete_pack("testpack").unwrap();
+        assert!(!pack_dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

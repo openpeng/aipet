@@ -69,6 +69,9 @@ pub struct AppSettings {
     /// 记忆开关：关闭后不再记录、不再召回
     #[serde(default = "default_true")]
     pub memory_enabled: bool,
+    /// 皮肤市场目录地址（JSON），留空表示不启用
+    #[serde(default)]
+    pub market_url: String,
     pub rules: Vec<NotifyRule>,
 }
 
@@ -90,6 +93,7 @@ impl Default for AppSettings {
             window_y: None,
             pomodoro_ends_at: None,
             memory_enabled: true,
+            market_url: String::new(),
             rules: vec![
                 NotifyRule {
                     id: "r1".into(),

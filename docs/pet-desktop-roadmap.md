@@ -553,6 +553,13 @@ tickets: [{ id, ts, title, source, kind, from? }] // 本地 JSON，最多 30 张
 - M3：F0 协议、分享即邀请、纸条链路、隐蔽性联动。
 - C2 短对话、L5 成长、周五票根汇总（依赖票根数据）。
 
+### 2026-12-13 · 皮肤库与市场
+
+- 设置窗新增「皮肤库」：内置包 + 已导入包统一列表，支持切换与删除，重启保留。
+- 新增「皮肤市场」：可配置 JSON 目录（`packs: [{name, author, cover, url}]`），支持直链安装；下载走系统 curl，复用 `import_petpack_zip`。
+- 新增 `list_packs / activate_pack / delete_pack / fetch_market_catalog / install_pack_from_url` 命令，以及 `/petpack/lib/<id>/<path>` 资源路由。
+- 补充 Rust 单测：包列表、切换、重启恢复、删除与 id 安全校验（`cargo test` 2 passed）。
+
 ### 2026-12-12 · 设计与首版互动
 
 - A（互动与待机）、B（提醒官深化）落地：点击 / 连点 / 双击、空闲自主行为、气泡队列、收件箱、勿扰时段、来源规则、CLI。
