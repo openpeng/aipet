@@ -48,8 +48,10 @@ Invoke-RestMethod -Uri "http://127.0.0.1:19820/health" -Method Get
 | :--- | :--- | :--- | :--- |
 | `body` | `string` | 是 | 气泡正文内容 |
 | `title` | `string` | 否 | 气泡标题（默认 `"桌面提醒"`） |
-| `action` | `string` | 否 | 指定触发的动作名；**不传时自动按设置面板中的关键词规则匹配** |
+| `action` | `string` | 否 | 指定触发的动作名；**不传时自动按设置面板中的关键词/来源规则匹配** |
 | `durationMs` | `number` | 否 | 动作与气泡持续毫秒数（默认 `6000`，结束后恢复待机） |
+| `source` | `string` | 否 | 来源标识（服务名 / App 名），气泡落款与「来源规则」都看它 |
+| `actions` | `Array<{label, url}>` | 否 | 气泡里的按钮，`url` 支持 `http(s)` / `mailto` / `ms-settings`，点击由客户端打开 |
 
 #### 调用示例
 
@@ -79,6 +81,41 @@ req = urllib.request.Request(
 urllib.request.urlopen(req, timeout=3)
 ```
 
+### 3. 一行接入：CLI / CI
+
+仓库自带零依赖 Node CLI（Node 18+），不用自己拼 JSON：
+
+```powershell
+node scripts/pet-notify.mjs "构建完成" "前端打包已通过，耗时 12s" --action 03_开心
+node scripts/pet-notify.mjs "告警" "接口返回 500" --action 05_生气 --source jenkins
+node scripts/pet-notify.mjs "CI" "流水线失败" --source GitHub --url https://github.com/org/repo/actions
+```
+
+| 选项 | 说明 |
+| :--- | :--- |
+| `-a, --action` | 指定动作，如 `03_开心` / `05_生气` / `01_吃饭` |
+| `-d, --duration` | 气泡与动作持续毫秒数（默认 6000） |
+| `-s, --source` | 来源标识，配合设置里的「来源」规则匹配 |
+| `-u, --url` / `-l, --link-label` | 在气泡里加一个打开链接的按钮 |
+| `--port` | 默认 `19820` |
+
+GitHub Actions 里可以直接用：
+
+```yaml
+- name: Notify Xiaojin
+  if: always()
+  run: >
+    node scripts/pet-notify.mjs "构建 ${{ job.status }}" "commit ${{ github.sha }}"
+    --source GitHub
+    --url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+```
+
+### 4. 勿扰时段与收件箱
+
+- **收件箱**：所有通知（包括被勿扰拦下的）都会进入悬浮栏 `📬` 收件箱，保留最近 80 条，点击带链接的条目可直接打开。
+- **勿扰时段**：设置面板「提醒节奏」里配置起止时间（支持跨零点，如 `23:00 → 07:30`）。时段内**只入箱，不弹气泡、不发音、不切动作**。
+- **气泡队列**：同一时间到达的多条通知不再互相覆盖，按顺序弹出，并提示「还有 N 条」。
+
 ---
 
 ## 二、 Windows 系统通知接管接入
@@ -88,7 +125,8 @@ urllib.request.urlopen(req, timeout=3)
 1. **自动/手动启用**：启动时若系统已授权会自动开始监听；也可右键系统托盘图标点击 **「开启 Windows 通知接管」**。
 2. **自定义路由规则**：点击悬浮快捷栏 `⚙️` 或托盘 **「设置与通知规则」** 打开设置面板：
    - 可增删改关键词规则（多个关键词用 `|` 分隔，例如 `报错|失败|error|告警` → `05_生气`）；
-   - 规则同样适用于未显式指定 `action` 的 `/notify` 请求。
+   - 可给规则加**来源**（如 `WeChat|飞书`，对应系统通知的 App 显示名或 `/notify` 的 `source`），留空表示不限来源；关键词留空时只按来源匹配；
+   - 规则按列表从上到下匹配，命中即停；规则同样适用于未显式指定 `action` 的 `/notify` 请求。
 3. **静默原生横幅（可选）**：如需完全用小金替代原生弹窗，可在 Windows「设置 → 通知」中关闭对应应用的横幅显示，仅保留通知中心记录。
 4. **严格权限环境（Sparse Package）**：若在要求包身份的 Windows 环境运行，可使用 `apps/pet-desktop/src-tauri/msix/AppxManifest.xml` 与 `Register-SparsePackage.ps1` 注册本地包身份。
 
@@ -122,10 +160,26 @@ my-pet.petpack
       "frames": ["frame_1.webp", "frame_2.webp", "frame_3.webp", "frame_4.webp"],
       "durationsMs": [1800, 140, 160, 200],
       "loop": true
+    },
+    "03_开心": {
+      "dir": "frames/03_开心",
+      "frames": ["frame_1.webp", "frame_2.webp"],
+      "durationsMs": [220, 200],
+      "loop": true,
+      "audio": "audio/happy.mp3",
+      "volume": 0.7
     }
   }
 }
 ```
+
+可选字段（旧角色包不改也能跑）：
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `label` / `group` / `quickBar` | 动作显示名、分组、是否出现在悬浮快捷栏 |
+| `audio` | 动作音效文件，相对角色包根目录；触发该动作时播放 |
+| `volume` | 音效音量 `0~1`，默认 `0.7`；全局静音开关优先 |
 
 ### 2. 手把手制作角色动画教程（从零到 `.petpack`）
 
