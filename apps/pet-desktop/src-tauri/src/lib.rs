@@ -1,19 +1,28 @@
+mod memory;
 mod petpack;
 mod settings;
 mod webhook;
 mod win_notify;
 mod window_ctrl;
 
+use memory::{MemoryItem, MemoryState};
 use petpack::{import_petpack_zip, ActionMeta, PetPackInfo, PetPackState};
 use settings::{AppSettings, SettingsState};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
+    Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent, Wry,
 };
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use win_notify::{query_status, request_and_start, WinNotifyState, WinNotifyStatus};
 use window_ctrl::{apply_pet_scale, is_foreground_fullscreen};
+
+const TRAY_ID: &str = "pet-tray";
 
 #[tauri::command]
 fn set_ignore_cursor(window: WebviewWindow, ignore: bool) -> Result<(), String> {
@@ -62,6 +71,7 @@ fn import_petpack(
 ) -> Result<PetPackInfo, String> {
     let info = import_petpack_zip(&PathBuf::from(path), &state)?;
     let _ = app.emit("actions-updated", &info.actions);
+    let _ = refresh_tray(&app, &state);
     Ok(info)
 }
 
@@ -72,12 +82,18 @@ fn reset_bundled_petpack(
 ) -> Result<(), String> {
     let actions = state.reset_to_bundled();
     let _ = app.emit("actions-updated", &actions);
+    let _ = refresh_tray(&app, &state);
     Ok(())
 }
 
 #[tauri::command]
 fn get_active_actions(state: State<'_, Arc<PetPackState>>) -> Vec<ActionMeta> {
     state.get_actions()
+}
+
+#[tauri::command]
+fn get_active_pack_id(state: State<'_, Arc<PetPackState>>) -> Option<String> {
+    state.get_active_id()
 }
 
 #[tauri::command]
@@ -102,9 +118,15 @@ fn get_settings(settings: State<'_, Arc<SettingsState>>) -> AppSettings {
 #[tauri::command]
 fn save_settings(
     app: tauri::AppHandle,
-    next: AppSettings,
+    mut next: AppSettings,
     settings: State<'_, Arc<SettingsState>>,
 ) -> Result<AppSettings, String> {
+    // 窗口位置由 Rust 侧维护，番茄钟由专用命令写入，前端整包保存不覆盖这两类字段
+    let current = settings.get();
+    next.window_x = current.window_x;
+    next.window_y = current.window_y;
+    next.pomodoro_ends_at = current.pomodoro_ends_at;
+
     let saved = settings.update(next)?;
     if let Some(win) = app.get_webview_window("main") {
         let _ = apply_pet_scale(&win, saved.scale);
@@ -133,35 +155,251 @@ fn open_windows_notification_settings() -> Result<(), String> {
     Ok(())
 }
 
+/// 打开气泡按钮里的外链。只放行 http(s)/mailto/ms-settings，并拒绝可能破坏命令行解析的字符。
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let target = url.trim();
+    if target.is_empty() {
+        return Err("链接为空".to_string());
+    }
+    if target
+        .chars()
+        .any(|c| matches!(c, '"' | '\'' | '\r' | '\n' | '<' | '>' | '|' | '^'))
+    {
+        return Err("链接包含不支持的字符".to_string());
+    }
+    let lower = target.to_ascii_lowercase();
+    let allowed = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("ms-settings:");
+    if !allowed {
+        return Err(format!("不支持的链接协议: {target}"));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "", target])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_pet_visible(app: tauri::AppHandle) -> bool {
+    toggle_visible(&app)
+}
+
+/// 番茄钟结束时间单独写入，避免设置窗口的整包保存把它覆盖掉。
+#[tauri::command]
+fn set_pomodoro_ends_at(
+    settings: State<'_, Arc<SettingsState>>,
+    value: Option<i64>,
+) -> AppSettings {
+    let mut cfg = settings.get();
+    cfg.pomodoro_ends_at = value;
+    settings.update(cfg).unwrap_or_else(|_| settings.get())
+}
+
+#[tauri::command]
+fn memory_add(
+    state: State<'_, Arc<MemoryState>>,
+    settings: State<'_, Arc<SettingsState>>,
+    kind: String,
+    text: String,
+    weight: Option<u32>,
+) -> Option<MemoryItem> {
+    if !settings.get().memory_enabled {
+        return None;
+    }
+    state.add(&kind, &text, weight.unwrap_or(1))
+}
+
+#[tauri::command]
+fn memory_list(state: State<'_, Arc<MemoryState>>) -> Vec<MemoryItem> {
+    state.list()
+}
+
+#[tauri::command]
+fn memory_delete(state: State<'_, Arc<MemoryState>>, id: String) -> bool {
+    state.delete(&id)
+}
+
+#[tauri::command]
+fn memory_clear(state: State<'_, Arc<MemoryState>>) {
+    state.clear();
+}
+
+#[tauri::command]
+fn memory_mark_recalled(state: State<'_, Arc<MemoryState>>, id: String) {
+    state.mark_recalled(&id);
+}
+
+fn toggle_visible(app: &tauri::AppHandle) -> bool {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(true);
+        if visible {
+            let _ = win.hide();
+            let _ = win.emit("pet-hidden", ());
+            false
+        } else {
+            let _ = win.show();
+            let _ = win.emit("pet-restored", ());
+            true
+        }
+    } else {
+        false
+    }
+}
+
+fn build_tray_menu(app: &tauri::AppHandle, actions: &[ActionMeta]) -> tauri::Result<Menu<Wry>> {
+    let settings_i = MenuItem::with_id(app, "open_settings", "设置与通知规则", true, None::<&str>)?;
+    let test_notify_i = MenuItem::with_id(app, "test_notify", "测试提醒气泡", true, None::<&str>)?;
+    let win_notify_i =
+        MenuItem::with_id(app, "win_notify", "开启 Windows 通知接管", true, None::<&str>)?;
+    let pomo_i = MenuItem::with_id(app, "toggle_pomodoro", "番茄钟 (25m 专注)", true, None::<&str>)?;
+    let patrol_i = MenuItem::with_id(app, "toggle_patrol", "切换巡逻模式", true, None::<&str>)?;
+    let hide_i = MenuItem::with_id(app, "toggle_hide", "隐藏 / 显示小金 (Ctrl+Shift+H)", true, None::<&str>)?;
+    let reset_pack_i = MenuItem::with_id(app, "reset_pack", "恢复默认小金", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "退出小金", true, None::<&str>)?;
+
+    // 动作菜单由当前角色包生成，导入新包后托盘不会点不动
+    let mut action_items = Vec::new();
+    for action in actions {
+        let label = format!("动作：{}", action.label);
+        action_items.push(MenuItem::with_id(
+            app,
+            action.id.clone(),
+            label,
+            true,
+            None::<&str>,
+        )?);
+    }
+
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
+        &settings_i,
+        &test_notify_i,
+        &win_notify_i,
+        &pomo_i,
+        &patrol_i,
+        &hide_i,
+    ];
+    for item in &action_items {
+        items.push(item);
+    }
+    items.push(&reset_pack_i);
+    items.push(&quit_i);
+
+    Menu::with_items(app, &items)
+}
+
+fn refresh_tray(app: &tauri::AppHandle, state: &PetPackState) -> tauri::Result<()> {
+    let menu = build_tray_menu(app, &state.get_actions())?;
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    Ok(())
+}
+
+/// 位置记忆校验：至少落在某块显示器附近，避免改分辨率后窗口跑到屏幕外。
+fn position_is_reachable(app: &tauri::AppHandle, x: i32, y: i32) -> bool {
+    if let Ok(monitors) = app.available_monitors() {
+        for monitor in monitors {
+            let pos = monitor.position();
+            let size = monitor.size();
+            if x >= pos.x - 200
+                && y >= pos.y - 200
+                && x < pos.x + size.width as i32
+                && y < pos.y + size.height as i32
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        toggle_visible(app);
+                    }
+                })
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             set_ignore_cursor,
             step_patrol_window,
             import_petpack,
             reset_bundled_petpack,
             get_active_actions,
+            get_active_pack_id,
             get_win_notify_status,
             enable_win_notify,
             get_settings,
             save_settings,
             open_settings_window,
-            open_windows_notification_settings
+            open_windows_notification_settings,
+            open_external,
+            toggle_pet_visible,
+            set_pomodoro_ends_at,
+            memory_add,
+            memory_list,
+            memory_delete,
+            memory_clear,
+            memory_mark_recalled
         ])
         .setup(|app| {
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("xiaojin-pet"));
-            let pack_state = Arc::new(PetPackState::new(data_dir.join("petpacks")));
+            let pack_state = Arc::new(PetPackState::new(
+                data_dir.join("petpacks"),
+                data_dir.join("active_pack.json"),
+            ));
             app.manage(pack_state.clone());
 
             let settings_state = Arc::new(SettingsState::load(data_dir.join("settings.json")));
             app.manage(settings_state.clone());
 
+            let memory_state = Arc::new(MemoryState::load(data_dir.join("memory.json")));
+            app.manage(memory_state.clone());
+
             let win_notify_state = Arc::new(WinNotifyState::new());
             app.manage(win_notify_state.clone());
+
+            // 单实例：端口拿不到说明已有实例，唤醒它然后退出
+            let webhook_ok = webhook::start_webhook_server(
+                app.handle().clone(),
+                pack_state.clone(),
+                win_notify_state.clone(),
+                settings_state.clone(),
+            );
+            if !webhook_ok {
+                webhook::activate_existing_instance();
+                std::process::exit(0);
+            }
 
             let init_status = query_status(&win_notify_state);
             if init_status.status == "allowed" {
@@ -172,26 +410,54 @@ pub fn run() {
                 );
             }
 
-            webhook::start_webhook_server(
-                app.handle().clone(),
-                pack_state,
-                win_notify_state,
-                settings_state.clone(),
-            );
-
-            // Apply initial scale & position main window near bottom-right corner
+            // Apply initial scale & position（优先恢复上次位置）
             let init_cfg = settings_state.get();
             if let Some(win) = app.get_webview_window("main") {
                 let _ = apply_pet_scale(&win, init_cfg.scale);
-                if let Ok(Some(mon)) = win.current_monitor() {
-                    let ms = mon.size();
-                    let mp = mon.position();
-                    if let Ok(ws) = win.outer_size() {
-                        let x = mp.x + ms.width as i32 - ws.width as i32 - 36;
-                        let y = mp.y + ms.height as i32 - ws.height as i32 - 64;
+
+                let restored = match (init_cfg.window_x, init_cfg.window_y) {
+                    (Some(x), Some(y)) if position_is_reachable(app.handle(), x, y) => {
                         let _ = win.set_position(PhysicalPosition::new(x, y));
+                        true
+                    }
+                    _ => false,
+                };
+
+                if !restored {
+                    if let Ok(Some(mon)) = win.current_monitor() {
+                        let ms = mon.size();
+                        let mp = mon.position();
+                        if let Ok(ws) = win.outer_size() {
+                            let x = mp.x + ms.width as i32 - ws.width as i32 - 36;
+                            let y = mp.y + ms.height as i32 - ws.height as i32 - 64;
+                            let _ = win.set_position(PhysicalPosition::new(x, y));
+                        }
                     }
                 }
+
+                // 拖动结束后记住位置（节流 500ms）
+                let st = settings_state.clone();
+                let last_save = Arc::new(Mutex::new(
+                    std::time::Instant::now() - Duration::from_secs(10),
+                ));
+                win.on_window_event(move |event| {
+                    if let WindowEvent::Moved(pos) = event {
+                        let Ok(mut last) = last_save.lock() else {
+                            return;
+                        };
+                        if last.elapsed() < Duration::from_millis(500) {
+                            return;
+                        }
+                        *last = std::time::Instant::now();
+                        let mut cfg = st.get();
+                        if cfg.window_x == Some(pos.x) && cfg.window_y == Some(pos.y) {
+                            return;
+                        }
+                        cfg.window_x = Some(pos.x);
+                        cfg.window_y = Some(pos.y);
+                        let _ = st.update(cfg);
+                    }
+                });
             }
 
             // Hide settings window instead of closing it
@@ -205,41 +471,9 @@ pub fn run() {
                 });
             }
 
-            // Build system tray menu
-            let settings_i = MenuItem::with_id(app, "open_settings", "设置与通知规则", true, None::<&str>)?;
-            let test_notify_i = MenuItem::with_id(app, "test_notify", "测试提醒气泡", true, None::<&str>)?;
-            let win_notify_i = MenuItem::with_id(app, "win_notify", "开启 Windows 通知接管", true, None::<&str>)?;
-            let pomo_i = MenuItem::with_id(app, "toggle_pomodoro", "番茄钟 (25m 专注)", true, None::<&str>)?;
-            let patrol_i = MenuItem::with_id(app, "toggle_patrol", "切换巡逻模式", true, None::<&str>)?;
-            let idle_i = MenuItem::with_id(app, "00_待机", "动作：待机", true, None::<&str>)?;
-            let eat_i = MenuItem::with_id(app, "01_吃饭", "动作：干饭", true, None::<&str>)?;
-            let happy_i = MenuItem::with_id(app, "03_开心", "动作：开心", true, None::<&str>)?;
-            let ai_i = MenuItem::with_id(app, "06_我是最牛的AI", "动作：最牛AI", true, None::<&str>)?;
-            let dance_i = MenuItem::with_id(app, "07_跳舞", "动作：跳舞", true, None::<&str>)?;
-            let sleep_i = MenuItem::with_id(app, "02_睡觉", "动作：睡觉", true, None::<&str>)?;
-            let reset_pack_i = MenuItem::with_id(app, "reset_pack", "恢复默认小金", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "退出小金", true, None::<&str>)?;
-
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &settings_i,
-                    &test_notify_i,
-                    &win_notify_i,
-                    &pomo_i,
-                    &patrol_i,
-                    &idle_i,
-                    &eat_i,
-                    &happy_i,
-                    &ai_i,
-                    &dance_i,
-                    &sleep_i,
-                    &reset_pack_i,
-                    &quit_i,
-                ],
-            )?;
-
-            let mut tray_builder = TrayIconBuilder::new()
+            // Build system tray menu (actions come from the active petpack)
+            let menu = build_tray_menu(app.handle(), &pack_state.get_actions())?;
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .tooltip("小金桌面伴侣 (Webhook: 127.0.0.1:19820)")
                 .on_menu_event(|app, event| {
@@ -251,6 +485,8 @@ pub fn run() {
                             let _ = swin.show();
                             let _ = swin.set_focus();
                         }
+                    } else if id == "toggle_hide" {
+                        toggle_visible(app);
                     } else if let Some(win) = app.get_webview_window("main") {
                         let _ = win.emit("tray-action", id);
                     }
@@ -261,6 +497,10 @@ pub fn run() {
             }
 
             tray_builder.build(app)?;
+
+            // 一键隐身：Ctrl+Shift+H
+            let hide_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyH);
+            let _ = app.global_shortcut().register(hide_shortcut);
 
             // Poll global cursor position + fullscreen foreground auto-hide
             let app_handle = app.handle().clone();
@@ -284,10 +524,12 @@ pub fn run() {
                         if fs_hide && is_foreground_fullscreen() {
                             if !hidden_by_fullscreen {
                                 let _ = win.hide();
+                                let _ = win.emit("pet-hidden", ());
                                 hidden_by_fullscreen = true;
                             }
                         } else if hidden_by_fullscreen {
                             let _ = win.show();
+                            let _ = win.emit("pet-restored", ());
                             hidden_by_fullscreen = false;
                         }
                     }

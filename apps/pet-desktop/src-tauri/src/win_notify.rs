@@ -184,7 +184,8 @@ fn spawn_listener_loop(app: AppHandle, flag: Arc<AtomicBool>, settings: Arc<Sett
                                 } else {
                                     format!("来自 {app_name} 的新通知")
                                 };
-                                let (action, prefix) = settings.match_rule(&format!("{app_name} {title} {body}"));
+                                let (action, prefix) = settings
+                                    .match_rule(&app_name, &format!("{title} {body}"));
                                 let display_title = match prefix {
                                     Some(p) => format!("{p} · {app_name}"),
                                     None => format!("[{app_name}] {title}"),
@@ -200,6 +201,8 @@ fn spawn_listener_loop(app: AppHandle, flag: Arc<AtomicBool>, settings: Arc<Sett
                                         body,
                                         action: Some(action),
                                         duration_ms: None,
+                                        source: Some(app_name.clone()),
+                                        actions: None,
                                     };
                                     let _ = win.emit("pet-notify", &payload);
                                 }

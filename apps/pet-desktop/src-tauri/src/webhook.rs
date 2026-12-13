@@ -17,11 +17,24 @@ pub const WEBHOOK_PORT: u16 = 19820;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NotifyAction {
+    pub label: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotifyPayload {
     pub title: Option<String>,
     pub body: String,
     pub action: Option<String>,
     pub duration_ms: Option<u64>,
+    /// 来源标识（App 名 / 服务名），用于按来源匹配规则与气泡落款
+    #[serde(default)]
+    pub source: Option<String>,
+    /// 气泡内的快捷按钮（打开链接）
+    #[serde(default)]
+    pub actions: Option<Vec<NotifyAction>>,
 }
 
 pub fn start_webhook_server(
@@ -29,13 +42,13 @@ pub fn start_webhook_server(
     pack_state: Arc<PetPackState>,
     win_notify_state: Arc<WinNotifyState>,
     settings_state: Arc<SettingsState>,
-) {
+) -> bool {
+    let addr = format!("127.0.0.1:{WEBHOOK_PORT}");
+    let Ok(listener) = TcpListener::bind(&addr) else {
+        // 端口被占：说明已有实例在跑，由调用方处理单实例逻辑
+        return false;
+    };
     std::thread::spawn(move || {
-        let addr = format!("127.0.0.1:{WEBHOOK_PORT}");
-        let Ok(listener) = TcpListener::bind(&addr) else {
-            eprintln!("Failed to bind webhook server on {addr}");
-            return;
-        };
         for stream in listener.incoming().flatten() {
             let app_c = app.clone();
             let ps_c = pack_state.clone();
@@ -44,6 +57,18 @@ pub fn start_webhook_server(
             std::thread::spawn(move || handle_client(stream, &app_c, &ps_c, &wn_c, &st_c));
         }
     });
+    true
+}
+
+/// 第二个实例启动时：通知已有实例把窗口唤出来，然后自己退出。
+pub fn activate_existing_instance() -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", WEBHOOK_PORT)) else {
+        return false;
+    };
+    let request = "POST /activate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(request.as_bytes());
+    let _ = stream.flush();
+    true
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
@@ -121,6 +146,22 @@ fn handle_client(
         return;
     }
 
+    // 单实例：第二个进程通过这里唤醒已有窗口
+    if method == "POST" && raw_path == "/activate" {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = win.emit("pet-restored", ());
+        }
+        let _ = write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            br#"{"ok":true}"#,
+        );
+        return;
+    }
+
     if method == "GET" && raw_path == "/health" {
         let active = pack_state
             .get_active_dir()
@@ -142,6 +183,14 @@ fn handle_client(
                 "scale": cfg.scale,
                 "fullscreenHide": cfg.fullscreen_hide,
                 "rulesCount": cfg.rules.len(),
+                "idleEnabled": cfg.idle_enabled,
+                "idleAfterSec": cfg.idle_after_sec,
+                "followCursor": cfg.follow_cursor,
+                "dnd": {
+                    "enabled": cfg.dnd_enabled,
+                    "start": cfg.dnd_start,
+                    "end": cfg.dnd_end
+                }
             },
             "actions": action_ids
         });
@@ -158,9 +207,20 @@ fn handle_client(
         match serde_json::from_str::<NotifyPayload>(body_str.trim()) {
             Ok(mut payload) => {
                 if payload.action.is_none() {
-                    let combined = format!("{} {}", payload.title.as_deref().unwrap_or(""), payload.body);
-                    let (matched_action, _) = settings_state.match_rule(&combined);
+                    let combined = format!(
+                        "{} {}",
+                        payload.title.as_deref().unwrap_or(""),
+                        payload.body
+                    );
+                    let source = payload.source.as_deref().unwrap_or("");
+                    let (matched_action, prefix) = settings_state.match_rule(source, &combined);
                     payload.action = Some(matched_action);
+                    if let Some(prefix) = prefix {
+                        payload.title = Some(match payload.title.take() {
+                            Some(t) if !t.trim().is_empty() => format!("{prefix} · {t}"),
+                            _ => prefix,
+                        });
+                    }
                 }
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.emit("pet-notify", &payload);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -7,11 +8,31 @@ import {
   groupActionItems,
   PetManifest,
 } from "./state/petMachine";
+import { AppSettings, formatClock, isQuietNow } from "./state/settings";
+
+interface BubbleAction {
+  label: string;
+  url?: string;
+}
 
 interface BubbleMsg {
+  id: number;
   title: string;
   body: string;
   ttlMs?: number;
+  source?: string;
+  actions?: BubbleAction[];
+  kind: "notify" | "chat";
+}
+
+interface InboxItem {
+  id: string;
+  title: string;
+  body: string;
+  source?: string;
+  ts: number;
+  actions?: BubbleAction[];
+  read: boolean;
 }
 
 interface NotifyPayload {
@@ -19,13 +40,112 @@ interface NotifyPayload {
   body: string;
   action?: string;
   durationMs?: number;
+  source?: string;
+  actions?: BubbleAction[] | null;
 }
 
 const WEBHOOK_BASE = "http://127.0.0.1:19820";
+const INBOX_KEY = "xiaojin.inbox.v1";
+const STATS_KEY = "xiaojin.stats.v2";
+const INBOX_LIMIT = 80;
+
+interface MemoryItem {
+  id: string;
+  kind: string;
+  text: string;
+  ts: number;
+  weight: number;
+  recalledAt?: number | null;
+}
+
+interface PetStats {
+  mood: number;
+  energy: number;
+  clingy: number;
+  updatedAt: number;
+  lastMorning: string;
+  lastWrap: string;
+  lastNight: string;
+  lastRecall: string;
+  pomodoroToday: number;
+  pomodoroDate: string;
+  failureToday: number;
+  failureDate: string;
+  nightOwlDate: string;
+}
+
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+
+function dayKey(d = new Date()): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function defaultStats(): PetStats {
+  return {
+    mood: 62,
+    energy: 70,
+    clingy: 50,
+    updatedAt: Date.now(),
+    lastMorning: "",
+    lastWrap: "",
+    lastNight: "",
+    lastRecall: "",
+    pomodoroToday: 0,
+    pomodoroDate: "",
+    failureToday: 0,
+    failureDate: "",
+    nightOwlDate: "",
+  };
+}
+
+function loadStats(): PetStats {
+  try {
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) return defaultStats();
+    const parsed = JSON.parse(raw) as Partial<PetStats>;
+    return { ...defaultStats(), ...parsed };
+  } catch {
+    return defaultStats();
+  }
+}
+
+/** 时间流逝让状态缓慢回归：精力下降、心情回中值、粘人度衰减 */
+function decayStats(input: PetStats, now = Date.now()): PetStats {
+  const minutes = clamp((now - input.updatedAt) / 60000, 0, 24 * 60);
+  return {
+    ...input,
+    energy: clamp(input.energy - minutes * 0.25, 0, 100),
+    mood: clamp(input.mood + (60 - input.mood) * Math.min(1, minutes / 180), 0, 100),
+    clingy: clamp(input.clingy - minutes * 0.3, 0, 100),
+    updatedAt: now,
+  };
+}
+
+/** 适合镜像翻转的动作：吃东西与躺睡翻转会显得别扭 */
+const MIRRORABLE = new Set([
+  "00_待机",
+  "03_开心",
+  "04_挨打",
+  "05_生气",
+  "06_我是最牛的AI",
+  "07_跳舞",
+  "08_走路",
+]);
+
+const SINGLE_LINES = ["在的！", "嘿嘿~", "戳我干嘛？", "今天也要加油鸭", "我在看着你哦"];
+const DOUBLE_LINES = [
+  "我是最牛的 AI 小金！",
+  "要不要起来喝口水？",
+  "已经陪你很久啦，伸个懒腰吧",
+];
+
+const randomOf = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
 
 function playChime() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
     [587.33, 880].forEach((freq, idx) => {
@@ -46,6 +166,21 @@ function playChime() {
   }
 }
 
+function loadInbox(): InboxItem[] {
+  try {
+    const raw = localStorage.getItem(INBOX_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is InboxItem => {
+      const it = item as InboxItem;
+      return typeof it?.id === "string" && typeof it?.body === "string";
+    });
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [manifest, setManifest] = useState<PetManifest | null>(null);
   const [packBaseUrl, setPackBaseUrl] = useState<string>("/petpack/xiaojin");
@@ -54,20 +189,38 @@ export default function App() {
   const [patrolEnabled, setPatrolEnabled] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [scale, setScale] = useState<number>(1.0);
-  const [pomoSec, setPomoSec] = useState<number | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [pomoEndsAt, setPomoEndsAt] = useState<number | null>(null);
+  const [pomoTick, setPomoTick] = useState<number>(0);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [activeGroup, setActiveGroup] = useState<string>("");
-  const [bubble, setBubble] = useState<BubbleMsg | null>({
-    title: "小金已上线",
-    body: "支持拖入 .petpack 换肤、多级动作菜单，Webhook: 127.0.0.1:19820/notify",
-    ttlMs: 5000,
-  });
+  const [bubbleQueue, setBubbleQueue] = useState<BubbleMsg[]>([
+    {
+      id: 0,
+      title: "小金已上线",
+      body: "点我一下会开心，连点会生气；双击和我说话。Webhook: 127.0.0.1:19820/notify",
+      ttlMs: 7000,
+      kind: "notify",
+    },
+  ]);
+  const [inbox, setInbox] = useState<InboxItem[]>(() => loadInbox());
+  const [inboxOpen, setInboxOpen] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const quickBarRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pomoRef = useRef<HTMLDivElement | null>(null);
+  const inboxRef = useRef<HTMLDivElement | null>(null);
+
+  const bubble = bubbleQueue[0] ?? null;
+  const unread = useMemo(() => inbox.filter((item) => !item.read).length, [inbox]);
+
+  // 番茄钟：只存结束时间，重启/刷新都能续上
+  const pomoSec = useMemo(
+    () => (pomoEndsAt ? Math.max(0, Math.ceil((pomoEndsAt - Date.now()) / 1000)) : null),
+    [pomoEndsAt, pomoTick]
+  );
 
   const actionItems = useMemo(() => extractActionItems(manifest), [manifest]);
   const groupedActions = useMemo(() => groupActionItems(actionItems), [actionItems]);
@@ -82,15 +235,76 @@ export default function App() {
       setActiveGroup(groupNames[0]);
     }
   }, [groupNames, groupedActions, activeGroup]);
+
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const ignoreCursorRef = useRef<boolean>(false);
   const restoreTimerRef = useRef<number | undefined>(undefined);
+  const dragTimerRef = useRef<number | undefined>(undefined);
+  const pressRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const clickStreakRef = useRef<{ count: number; at: number }>({ count: 0, at: 0 });
+  const lastInteractRef = useRef<number>(Date.now());
+  const lastIdlePlayRef = useRef<number>(0);
+  const lastPetRef = useRef<number>(0);
+  const faceSignRef = useRef<number>(0);
+  const bubbleIdRef = useRef<number>(1);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // 事件监听里需要读取的最新值
+  const settingsRef = useRef<AppSettings | null>(null);
+  const manifestRef = useRef<PetManifest | null>(null);
+  const mutedRef = useRef<boolean>(false);
+  const packBaseRef = useRef<string>("/petpack/xiaojin");
+  const facingRef = useRef<boolean>(false);
+  const patrolRef = useRef<boolean>(false);
+  const draggingRef = useRef<boolean>(false);
+  const inboxItemsRef = useRef<InboxItem[]>([]);
+  const statsRef = useRef<PetStats>(loadStats());
+  const alphaMaskRef = useRef<Map<string, Uint8Array>>(new Map());
+  const frameUrlRef = useRef<string>("");
+  const mirrorRef = useRef<boolean>(false);
+  const pomoSettledRef = useRef<number | null>(null);
+  const pomoEndsAtRef = useRef<number | null>(null);
+  const hiddenRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+  useEffect(() => {
+    manifestRef.current = manifest;
+  }, [manifest]);
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+  useEffect(() => {
+    packBaseRef.current = packBaseUrl;
+  }, [packBaseUrl]);
+  useEffect(() => {
+    facingRef.current = facingLeft;
+  }, [facingLeft]);
+  useEffect(() => {
+    patrolRef.current = patrolEnabled;
+  }, [patrolEnabled]);
+  useEffect(() => {
+    inboxItemsRef.current = inbox;
+  }, [inbox]);
+  useEffect(() => {
+    pomoEndsAtRef.current = pomoEndsAt;
+  }, [pomoEndsAt]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(INBOX_KEY, JSON.stringify(inbox.slice(0, INBOX_LIMIT)));
+    } catch {
+      // ignore quota / privacy mode
+    }
+  }, [inbox]);
 
   const loadManifestFromBase = useCallback(async (baseUrl: string) => {
     try {
       const res = await fetch(`${baseUrl}/manifest.json?t=${Date.now()}`);
       const data: PetManifest = await res.json();
       imageCacheRef.current.clear();
+      alphaMaskRef.current.clear();
       setPackBaseUrl(baseUrl);
       setManifest(data);
     } catch (err) {
@@ -100,10 +314,22 @@ export default function App() {
 
   useEffect(() => {
     loadManifestFromBase("/petpack/xiaojin");
-    invoke<{ scale: number; muted: boolean }>("get_settings")
+    invoke<AppSettings>("get_settings")
       .then((cfg) => {
+        setSettings(cfg);
         setScale(cfg.scale);
         setMuted(cfg.muted);
+        if (cfg.pomodoroEndsAt && cfg.pomodoroEndsAt > Date.now()) {
+          setPomoEndsAt(cfg.pomodoroEndsAt);
+        }
+      })
+      .catch(() => {});
+
+    // 换肤持久化：重启后恢复上次导入的角色包
+    invoke<string | null>("get_active_pack_id")
+      .then((id) => {
+        if (!id) return undefined;
+        return loadManifestFromBase(`${WEBHOOK_BASE}/petpack/active`);
       })
       .catch(() => {});
   }, [loadManifestFromBase]);
@@ -111,7 +337,8 @@ export default function App() {
   // Listen to live settings updates from settings window
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    listen<{ scale: number; muted: boolean }>("settings-updated", (event) => {
+    listen<AppSettings>("settings-updated", (event) => {
+      setSettings(event.payload);
       setScale(event.payload.scale);
       setMuted(event.payload.muted);
     }).then((fn) => {
@@ -122,104 +349,306 @@ export default function App() {
     };
   }, []);
 
-  // Auto-hide bubble
+  // 自动隐藏气泡（队列里其余的通知会依次补上）
   useEffect(() => {
     if (!bubble) return;
-    const t = window.setTimeout(() => setBubble(null), bubble.ttlMs ?? 5500);
+    const t = window.setTimeout(() => {
+      setBubbleQueue((q) => (q.length && q[0]?.id === bubble.id ? q.slice(1) : q));
+    }, bubble.ttlMs ?? 5500);
     return () => window.clearTimeout(t);
   }, [bubble]);
 
-  const triggerTemporaryAction = useCallback(
-    (action: string | undefined, durationMs: number, title: string, body: string) => {
-      if (!muted) playChime();
-      setBubble({ title, body, ttlMs: durationMs });
-      const fallbackId = manifest?.states["00_待机"]
-        ? "00_待机"
-        : Object.keys(manifest?.states ?? {})[0];
-      const targetAction =
-        action && manifest?.states[action] ? action : fallbackId;
-      if (targetAction && manifest?.states[targetAction]) {
-        setPatrolEnabled(false);
-        setCurrentAction(targetAction);
-        if (restoreTimerRef.current) window.clearTimeout(restoreTimerRef.current);
-        restoreTimerRef.current = window.setTimeout(() => {
-          setCurrentAction(fallbackId ?? "00_待机");
-        }, durationMs);
+  const enqueueBubble = useCallback((msg: Omit<BubbleMsg, "id">) => {
+    const id = bubbleIdRef.current++;
+    setBubbleQueue((q) => {
+      const next: BubbleMsg = { ...msg, id };
+      // 说话气泡可以顶掉上一条说话气泡，但不打断正在展示的通知
+      if (msg.kind === "chat" && q.length > 0 && q[0].kind === "chat") {
+        return [next, ...q.slice(1)];
       }
+      return [...q, next].slice(-6);
+    });
+  }, []);
+
+  const say = useCallback(
+    (text: string, ttlMs = 2600) => {
+      enqueueBubble({ title: "小金", body: text, ttlMs, kind: "chat" });
     },
-    [manifest, muted]
+    [enqueueBubble]
   );
 
-  // Pomodoro countdown
-  useEffect(() => {
-    if (pomoSec === null) return;
-    if (pomoSec <= 0) {
-      setPomoSec(null);
-      triggerTemporaryAction("03_开心", 7000, "番茄钟完成", "专注时间到！起来喝口水休息一下吧~");
-      return;
+  const playStateAudio = useCallback((action?: string) => {
+    if (mutedRef.current || !action) return;
+    const spec = manifestRef.current?.states[action];
+    if (!spec?.audio) return;
+    try {
+      audioRef.current?.pause();
+      const el = new Audio(`${packBaseRef.current}/${spec.audio}`);
+      el.volume = Math.min(1, Math.max(0, spec.volume ?? 0.7));
+      audioRef.current = el;
+      void el.play().catch(() => {});
+    } catch {
+      // ignore autoplay failures
     }
-    const t = window.setTimeout(() => setPomoSec((s) => (s !== null ? s - 1 : null)), 1000);
-    return () => window.clearTimeout(t);
-  }, [pomoSec, triggerTemporaryAction]);
+  }, []);
+
+  const playAction = useCallback(
+    (action: string | undefined, durationMs: number, opts?: { silent?: boolean }) => {
+      const states = manifestRef.current?.states;
+      if (!states) return;
+      const fallback = states["00_待机"] ? "00_待机" : Object.keys(states)[0];
+      const target = action && states[action] ? action : fallback;
+      if (!target || !states[target]) return;
+      if (target !== "08_走路") setPatrolEnabled(false);
+      setCurrentAction(target);
+      if (!opts?.silent) playStateAudio(target);
+      if (restoreTimerRef.current) window.clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = window.setTimeout(() => {
+        setCurrentAction(fallback ?? "00_待机");
+      }, durationMs);
+    },
+    [playStateAudio]
+  );
+
+  const selectAction = useCallback(
+    (id: string) => {
+      if (restoreTimerRef.current) window.clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = undefined;
+      lastInteractRef.current = Date.now();
+      const walking = id === "08_走路";
+      setPatrolEnabled(walking);
+      setCurrentAction(id);
+      playStateAudio(id);
+      setMenuOpen(false);
+      setInboxOpen(false);
+    },
+    [playStateAudio]
+  );
+
+  const pushInbox = useCallback((item: Omit<InboxItem, "id" | "ts" | "read">) => {
+    setInbox((prev) =>
+      [
+        {
+          ...item,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          ts: Date.now(),
+          read: false,
+        },
+        ...prev,
+      ].slice(0, INBOX_LIMIT)
+    );
+  }, []);
+
+  const triggerTemporaryAction = useCallback(
+    (
+      action: string | undefined,
+      durationMs: number,
+      title: string,
+      body: string,
+      extra?: { actions?: BubbleAction[]; source?: string }
+    ) => {
+      if (!mutedRef.current) playChime();
+      lastInteractRef.current = Date.now();
+      enqueueBubble({
+        title,
+        body,
+        ttlMs: durationMs,
+        kind: "notify",
+        actions: extra?.actions,
+        source: extra?.source,
+      });
+      playAction(action, durationMs);
+    },
+    [enqueueBubble, playAction]
+  );
+
+  const patchSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      invoke<AppSettings>("save_settings", { next }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  // —— L2 状态与记忆 ——
+  const persistStats = useCallback((mut: (s: PetStats) => void) => {
+    const next = decayStats(statsRef.current);
+    mut(next);
+    statsRef.current = next;
+    try {
+      localStorage.setItem(STATS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota / privacy mode
+    }
+  }, []);
+
+  const recordMemory = useCallback((kind: string, text: string, weight = 1) => {
+    invoke("memory_add", { kind, text, weight }).catch(() => {});
+  }, []);
+
+  const startPomodoro = useCallback(() => {
+    const ends = Date.now() + 25 * 60 * 1000;
+    setPomoEndsAt(ends);
+    invoke("set_pomodoro_ends_at", { value: ends }).catch(() => {});
+  }, []);
+
+  const cancelPomodoro = useCallback(() => {
+    setPomoEndsAt(null);
+    invoke("set_pomodoro_ends_at", { value: null }).catch(() => {});
+  }, []);
+
+  // 番茄钟：每秒刷新一次显示，归零时结算（只结算一次）
+  useEffect(() => {
+    if (!pomoEndsAt) return;
+    const id = window.setInterval(() => setPomoTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [pomoEndsAt]);
+
+  useEffect(() => {
+    if (!pomoEndsAt || pomoSec === null || pomoSec > 0) return;
+    if (pomoSettledRef.current === pomoEndsAt) return;
+    pomoSettledRef.current = pomoEndsAt;
+    setPomoEndsAt(null);
+    invoke("set_pomodoro_ends_at", { value: null }).catch(() => {});
+    persistStats((s) => {
+      if (s.pomodoroDate !== dayKey()) {
+        s.pomodoroDate = dayKey();
+        s.pomodoroToday = 0;
+      }
+      s.pomodoroToday += 1;
+      s.mood = clamp(s.mood + 6, 0, 100);
+      s.energy = clamp(s.energy + 4, 0, 100);
+      if (s.pomodoroToday === 3) {
+        recordMemory("pomodoro", "今天你已经完成 3 个番茄钟了。", 2);
+      }
+    });
+    triggerTemporaryAction("03_开心", 7000, "番茄钟完成", "专注时间到！起来喝口水休息一下吧~");
+  }, [pomoSec, pomoEndsAt, patchSettings, persistStats, recordMemory, triggerTemporaryAction]);
+
+  // Webhook 通知：静默时段只入箱，不弹气泡不发音
+  const handleNotify = useCallback(
+    (payload: NotifyPayload) => {
+      const quiet = isQuietNow(settingsRef.current);
+      if (payload.action === "05_生气") {
+        persistStats((s) => {
+          if (s.failureDate !== dayKey()) {
+            s.failureDate = dayKey();
+            s.failureToday = 0;
+          }
+          s.failureToday += 1;
+          s.mood = clamp(s.mood - 3, 0, 100);
+          if (s.failureToday === 3) {
+            recordMemory("failure_streak", "今天已经有 3 次出问题了。", 2);
+          }
+        });
+      }
+      pushInbox({
+        title: payload.title ?? "桌面提醒",
+        body: payload.body,
+        source: payload.source,
+        actions: payload.actions ?? undefined,
+      });
+      if (quiet || hiddenRef.current) return;
+      triggerTemporaryAction(
+        payload.action ?? "06_我是最牛的AI",
+        payload.durationMs ?? 6000,
+        payload.title ?? "桌面提醒",
+        payload.body,
+        { actions: payload.actions ?? undefined, source: payload.source }
+      );
+    },
+    [pushInbox, triggerTemporaryAction, persistStats, recordMemory]
+  );
 
   // Listen to Webhook notifications & Tray actions
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
 
     listen<NotifyPayload>("pet-notify", (event) => {
-      const p = event.payload;
-      triggerTemporaryAction(
-        p.action ?? "06_我是最牛的AI",
-        p.durationMs ?? 6000,
-        p.title ?? "桌面提醒",
-        p.body
-      );
+      handleNotify(event.payload);
     }).then((fn) => unlisteners.push(fn));
 
     listen<string>("tray-action", async (event) => {
       const act = event.payload;
       if (act === "test_notify") {
-        triggerTemporaryAction("03_开心", 5500, "测试提醒", "Webhook 提醒通道与提示音工作正常！");
+        handleNotify({
+          title: "测试提醒",
+          body: "Webhook 提醒通道、收件箱与提示音工作正常！",
+          action: "03_开心",
+          durationMs: 5500,
+          source: "tray",
+          actions: [{ label: "打开系统通知设置", url: "ms-settings:notifications" }],
+        });
       } else if (act === "win_notify") {
         try {
-          const st = await invoke<{ supported: boolean; status: string; message: string }>("enable_win_notify");
-          setBubble({
+          const st = await invoke<{ supported: boolean; status: string; message: string }>(
+            "enable_win_notify"
+          );
+          enqueueBubble({
             title: "Windows 系统通知接管",
             body: st.message,
             ttlMs: 6000,
+            kind: "notify",
           });
         } catch (err) {
-          setBubble({ title: "系统通知接管", body: String(err), ttlMs: 5000 });
+          enqueueBubble({ title: "系统通知接管", body: String(err), ttlMs: 5000, kind: "notify" });
         }
       } else if (act === "toggle_pomodoro") {
-        setPomoSec((prev) => {
-          const next = prev === null ? 25 * 60 : null;
-          setBubble({
-            title: "番茄钟",
-            body: next !== null ? "已开启 25 分钟专注计时！" : "已取消番茄钟。",
-            ttlMs: 3000,
-          });
-          return next;
+        const running = pomoEndsAtRef.current !== null;
+        if (running) {
+          cancelPomodoro();
+        } else {
+          startPomodoro();
+        }
+        enqueueBubble({
+          title: "番茄钟",
+          body: running ? "已取消番茄钟。" : "已开启 25 分钟专注计时！",
+          ttlMs: 3000,
+          kind: "notify",
         });
       } else if (act === "reset_pack") {
         await invoke("reset_bundled_petpack").catch(() => {});
         await loadManifestFromBase("/petpack/xiaojin");
         setCurrentAction("00_待机");
-        setBubble({ title: "角色已切换", body: "已恢复默认角色：小金", ttlMs: 3000 });
+        enqueueBubble({
+          title: "角色已切换",
+          body: "已恢复默认角色：小金",
+          ttlMs: 3000,
+          kind: "notify",
+        });
       } else if (act === "toggle_patrol") {
         setPatrolEnabled((prev) => {
           const next = !prev;
           setCurrentAction(next ? "08_走路" : "00_待机");
-          setBubble({
+          enqueueBubble({
             title: "巡逻模式",
             body: next ? "小金开始在桌面巡逻啦~" : "小金停下来休息了。",
             ttlMs: 3000,
+            kind: "notify",
           });
           return next;
         });
-      } else if (manifest?.states[act]) {
-        setPatrolEnabled(act === "08_走路");
-        setCurrentAction(act);
+      } else if (manifestRef.current?.states[act]) {
+        selectAction(act);
+      }
+    }).then((fn) => unlisteners.push(fn));
+
+    listen("pet-hidden", () => {
+      hiddenRef.current = true;
+    }).then((fn) => unlisteners.push(fn));
+
+    // 从隐身/全屏隐藏恢复时，把积压的通知说一句
+    listen("pet-restored", () => {
+      hiddenRef.current = false;
+      const pending = inboxItemsRef.current.filter((item) => !item.read).length;
+      if (pending > 0) {
+        enqueueBubble({
+          title: "小金回来了",
+          body: `隐身期间收到 ${pending} 条通知，都在收件箱里。`,
+          ttlMs: 5000,
+          kind: "notify",
+        });
       }
     }).then((fn) => unlisteners.push(fn));
 
@@ -233,9 +662,14 @@ export default function App() {
               const info = await invoke<{ id: string; name: string }>("import_petpack", { path: file });
               await loadManifestFromBase(`${WEBHOOK_BASE}/petpack/active`);
               setCurrentAction("03_开心");
-              setBubble({ title: "角色包导入成功", body: `已切换为：${info.name}`, ttlMs: 4500 });
+              enqueueBubble({
+                title: "角色包导入成功",
+                body: `已切换为：${info.name}`,
+                ttlMs: 4500,
+                kind: "notify",
+              });
             } catch (err) {
-              setBubble({ title: "导入失败", body: String(err), ttlMs: 4500 });
+              enqueueBubble({ title: "导入失败", body: String(err), ttlMs: 4500, kind: "notify" });
             }
           }
         }
@@ -245,7 +679,14 @@ export default function App() {
     return () => {
       unlisteners.forEach((fn) => fn());
     };
-  }, [manifest, loadManifestFromBase, triggerTemporaryAction]);
+  }, [
+    enqueueBubble,
+    handleNotify,
+    loadManifestFromBase,
+    selectAction,
+    startPomodoro,
+    cancelPomodoro,
+  ]);
 
   // Preload & play sprite animation loop on Canvas
   useEffect(() => {
@@ -256,6 +697,7 @@ export default function App() {
     let cancelled = false;
     let timer: number | undefined;
     let frameIdx = 0;
+    const mirror = facingLeft && MIRRORABLE.has(currentAction);
 
     const getImg = (url: string): Promise<HTMLImageElement> => {
       const cached = imageCacheRef.current.get(url);
@@ -285,12 +727,14 @@ export default function App() {
           if (ctx) {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.save();
-            if (facingLeft && currentAction === "08_走路") {
+            if (mirror) {
               ctx.translate(canvas.width, 0);
               ctx.scale(-1, 1);
             }
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             ctx.restore();
+            frameUrlRef.current = url;
+            mirrorRef.current = mirror;
           }
         }
       } catch {
@@ -316,7 +760,7 @@ export default function App() {
   // Patrol movement across desktop when patrolEnabled is true
   useEffect(() => {
     if (!patrolEnabled) return;
-    let dir = facingLeft ? -1 : 1;
+    let dir = facingRef.current ? -1 : 1;
     const interval = window.setInterval(async () => {
       try {
         const hitEdge = await invoke<boolean>("step_patrol_window", { dx: dir * 6 });
@@ -331,38 +775,269 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [patrolEnabled]);
 
-  // Global cursor polling from Rust so click-through recovers on re-entry
+  // 空闲自主行为：白天随机小动作，夜里自动睡觉
+  useEffect(() => {
+    if (!settings?.idleEnabled) return;
+    const idleMs = Math.max(30, settings.idleAfterSec) * 1000;
+
+    const tick = () => {
+      if (pressRef.current || draggingRef.current) return;
+      if (bubbleQueue.length > 0 || menuOpen || inboxOpen || patrolRef.current) return;
+      if (pomoSec !== null) return;
+      if (currentAction !== "00_待机") return;
+      if (Date.now() - lastInteractRef.current < idleMs) return;
+
+      const hour = new Date().getHours();
+      const night = settings.nightSleep && (hour >= 23 || hour < 7);
+      if (night) {
+        if (Date.now() - lastIdlePlayRef.current < 60000) return;
+        lastIdlePlayRef.current = Date.now();
+        playAction("02_睡觉", 600000, { silent: true });
+        return;
+      }
+
+      if (Date.now() - lastIdlePlayRef.current < 25000) return;
+      if (Math.random() < 0.35) return;
+
+      // L2 状态影响自主行为：累了多睡，心情差少闹，粘人时更爱表现
+      const s = decayStats(statsRef.current);
+      const pool: string[] = [];
+      if (s.energy < 25) {
+        pool.push("02_睡觉", "02_睡觉", "02_睡觉");
+      } else if (s.energy < 55) {
+        pool.push("01_吃饭", "00_待机", "00_待机");
+      } else {
+        pool.push("03_开心", "07_跳舞", "01_吃饭", "06_我是最牛的AI");
+      }
+      if (s.mood < 40) pool.push("00_待机", "00_待机");
+      if (s.clingy > 65) pool.push("06_我是最牛的AI");
+
+      const available = pool.filter((a) => manifestRef.current?.states[a]);
+      if (available.length === 0) return;
+      lastIdlePlayRef.current = Date.now();
+      persistStats((st) => {
+        st.energy = clamp(st.energy - 1.5, 0, 100);
+      });
+      playAction(randomOf(available), 5000 + Math.random() * 4000, { silent: true });
+    };
+
+    const interval = window.setInterval(tick, 4000);
+    return () => window.clearInterval(interval);
+  }, [
+    settings,
+    bubbleQueue.length,
+    menuOpen,
+    inboxOpen,
+    pomoSec,
+    currentAction,
+    playAction,
+    persistStats,
+  ]);
+
+  // L4 仪式：早安 / 收工 / 深夜劝睡（每天各一次，勿扰时跳过）
+  useEffect(() => {
+    if (!settings) return;
+    const id = window.setInterval(() => {
+      if (hiddenRef.current || isQuietNow(settingsRef.current)) return;
+      if (bubbleQueue.length > 0 || menuOpen || inboxOpen || patrolRef.current) return;
+      const now = new Date();
+      const hour = now.getHours();
+      const today = dayKey(now);
+      const s = decayStats(statsRef.current);
+      const idleFor = Date.now() - lastInteractRef.current;
+
+      if (s.lastNight !== today && (hour >= 23 || hour < 5)) {
+        persistStats((st) => {
+          st.lastNight = today;
+        });
+        recordMemory("late_night", "你最近总是很晚还在。", 2);
+        enqueueBubble({
+          title: "夜深了",
+          body: "我先睡啦，你也早点休息。",
+          ttlMs: 5200,
+          kind: "chat",
+        });
+        playAction("02_睡觉", 600000, { silent: true });
+        return;
+      }
+
+      if (hour >= 5 && hour < 11 && s.lastMorning !== today) {
+        persistStats((st) => {
+          st.lastMorning = today;
+          st.mood = clamp(st.mood + 3, 0, 100);
+        });
+        enqueueBubble({ title: "早安", body: "新的一天，慢慢来。", ttlMs: 4200, kind: "chat" });
+        playAction("03_开心", 2400, { silent: true });
+        return;
+      }
+
+      if (hour >= 18 && hour < 21 && s.lastWrap !== today && idleFor > 5 * 60000) {
+        persistStats((st) => {
+          st.lastWrap = today;
+        });
+        enqueueBubble({
+          title: "收工",
+          body: "今天到这儿吧，剩下的明天再说。",
+          ttlMs: 5200,
+          kind: "chat",
+        });
+        playAction("06_我是最牛的AI", 3000, { silent: true });
+      }
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [
+    settings,
+    bubbleQueue.length,
+    menuOpen,
+    inboxOpen,
+    enqueueBubble,
+    playAction,
+    persistStats,
+    recordMemory,
+  ]);
+
+  // L3 记忆召回：每天最多一次，只在白天、长时间空闲、非勿扰时
+  useEffect(() => {
+    if (!settings?.memoryEnabled) return;
+    const id = window.setInterval(async () => {
+      if (hiddenRef.current || isQuietNow(settingsRef.current)) return;
+      if (bubbleQueue.length > 0 || menuOpen || inboxOpen) return;
+      if (pomoEndsAtRef.current) return;
+      const now = new Date();
+      const hour = now.getHours();
+      if (hour < 9 || hour >= 22) return;
+      if (Date.now() - lastInteractRef.current < 10 * 60000) return;
+      const today = dayKey(now);
+      if (decayStats(statsRef.current).lastRecall === today) return;
+      try {
+        const items = await invoke<MemoryItem[]>("memory_list");
+        const threeDays = 3 * 24 * 60 * 60 * 1000;
+        const candidate = items
+          .filter(
+            (m) =>
+              m.weight >= 2 &&
+              (!m.recalledAt || Date.now() - m.recalledAt > threeDays)
+          )
+          .sort((a, b) => b.weight - a.weight || b.ts - a.ts)[0];
+        if (!candidate) return;
+        persistStats((st) => {
+          st.lastRecall = today;
+        });
+        enqueueBubble({ title: "我记得", body: candidate.text, ttlMs: 5400, kind: "chat" });
+        playAction("06_我是最牛的AI", 3000, { silent: true });
+        invoke("memory_mark_recalled", { id: candidate.id }).catch(() => {});
+      } catch {
+        // 记忆不可用时静默跳过
+      }
+    }, 120000);
+    return () => window.clearInterval(id);
+  }, [
+    settings,
+    bubbleQueue.length,
+    menuOpen,
+    inboxOpen,
+    enqueueBubble,
+    playAction,
+    persistStats,
+  ]);
+
+  // 穿透判定：按帧缓存 alpha 遮罩，避免每次移动都读像素
+  const getAlphaMask = useCallback((url: string): Uint8Array | null => {
+    if (!url) return null;
+    const cache = alphaMaskRef.current;
+    const cached = cache.get(url);
+    if (cached) return cached;
+    const img = imageCacheRef.current.get(url);
+    if (!img || !img.complete) return null;
+    try {
+      const off = document.createElement("canvas");
+      off.width = 340;
+      off.height = 340;
+      const ctx = off.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, 340, 340);
+      const data = ctx.getImageData(0, 0, 340, 340).data;
+      const mask = new Uint8Array(340 * 340);
+      for (let i = 0; i < mask.length; i += 1) mask[i] = data[i * 4 + 3];
+      if (cache.size > 120) cache.clear();
+      cache.set(url, mask);
+      return mask;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Global cursor polling from Rust: 像素级穿透 + 跟随朝向 + 摸头反应
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<[number, number, boolean]>("global-cursor", (event) => {
       const [lx, ly, inside] = event.payload;
-      let hit = false;
+      let uiHit = false;
+      let alpha = 0;
+      let overPet = false;
+      let headZone = false;
+
+      const hitRect = (el: HTMLElement | null) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom;
+      };
+
       if (inside) {
-        const hitRect = (el: HTMLElement | null) => {
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          return lx >= r.left && lx <= r.right && ly >= r.top && ly <= r.bottom;
-        };
-        if (
+        uiHit =
           hitRect(bubbleRef.current) ||
           hitRect(quickBarRef.current) ||
           hitRect(menuRef.current) ||
-          hitRect(pomoRef.current)
-        ) {
-          hit = true;
-        } else if (canvasRef.current) {
-          const rect = canvasRef.current.getBoundingClientRect();
-          const cx = Math.floor(((lx - rect.left) / rect.width) * canvasRef.current.width);
-          const cy = Math.floor(((ly - rect.top) / rect.height) * canvasRef.current.height);
-          if (cx >= 0 && cy >= 0 && cx < canvasRef.current.width && cy < canvasRef.current.height) {
-            const ctx = canvasRef.current.getContext("2d", { willReadFrequently: true });
-            if (ctx) {
-              hit = ctx.getImageData(cx, cy, 1, 1).data[3] > 10;
+          hitRect(pomoRef.current) ||
+          hitRect(inboxRef.current);
+
+        const canvas = canvasRef.current;
+        if (!uiHit && canvas) {
+          const rect = canvas.getBoundingClientRect();
+          const cx = Math.floor(((lx - rect.left) / rect.width) * canvas.width);
+          const cy = Math.floor(((ly - rect.top) / rect.height) * canvas.height);
+          if (cx >= 0 && cy >= 0 && cx < canvas.width && cy < canvas.height) {
+            const mask = getAlphaMask(frameUrlRef.current);
+            if (mask) {
+              const mx = mirrorRef.current ? canvas.width - 1 - cx : cx;
+              alpha = mask[cy * canvas.width + mx] ?? 0;
+              overPet = alpha > 10;
+              headZone = overPet && cy < canvas.height * 0.45;
             }
           }
         }
+
+        const follow = settingsRef.current?.followCursor;
+        if (follow && overPet && canvasRef.current) {
+          const rect = canvasRef.current.getBoundingClientRect();
+          const dx = lx - (rect.left + rect.width / 2);
+          if (Math.abs(dx) > 24) {
+            const sign = dx < 0 ? -1 : 1;
+            if (faceSignRef.current !== sign) {
+              faceSignRef.current = sign;
+              setFacingLeft(sign < 0);
+            }
+          }
+        }
+
+        if (
+          follow &&
+          headZone &&
+          !pressRef.current &&
+          !patrolRef.current &&
+          Date.now() - lastPetRef.current > 12000
+        ) {
+          lastPetRef.current = Date.now();
+          lastInteractRef.current = Date.now();
+          persistStats((s) => {
+            s.mood = clamp(s.mood + 6, 0, 100);
+            s.clingy = clamp(s.clingy + 4, 0, 100);
+          });
+          playAction("03_开心", 1800, { silent: true });
+        }
       }
-      const shouldIgnore = !hit;
+
+      const shouldIgnore = !(uiHit || overPet);
       if (shouldIgnore !== ignoreCursorRef.current) {
         ignoreCursorRef.current = shouldIgnore;
         invoke("set_ignore_cursor", { ignore: shouldIgnore }).catch(() => {});
@@ -373,14 +1048,83 @@ export default function App() {
     return () => {
       if (unlisten) unlisten();
     };
+  }, [playAction, getAlphaMask, persistStats]);
+
+  // —— 点击 / 连点 / 双击：用 120ms 的拖拽阈值把「按住拖动」和「点击」区分开 ——
+  const beginDrag = useCallback(() => {
+    draggingRef.current = true;
+    getCurrentWindow()
+      .startDragging()
+      .catch(() => {})
+      .finally(() => {
+        draggingRef.current = false;
+      });
   }, []);
 
-  const handleStageMouseDown = async (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleStagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    try {
-      await getCurrentWindow().startDragging();
-    } catch {
-      // ignore
+    lastInteractRef.current = Date.now();
+    pressRef.current = { x: e.clientX, y: e.clientY, moved: false };
+    window.clearTimeout(dragTimerRef.current);
+    dragTimerRef.current = window.setTimeout(() => {
+      const p = pressRef.current;
+      if (p && !p.moved) {
+        p.moved = true;
+        beginDrag();
+      }
+    }, 120);
+  };
+
+  const handleStagePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = pressRef.current;
+    if (!p || p.moved) return;
+    if (Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) > 6) {
+      p.moved = true;
+      window.clearTimeout(dragTimerRef.current);
+      beginDrag();
+    }
+  };
+
+  const handleStagePointerUp = () => {
+    window.clearTimeout(dragTimerRef.current);
+    const p = pressRef.current;
+    pressRef.current = null;
+    if (!p || p.moved) return;
+
+    lastInteractRef.current = Date.now();
+    const now = Date.now();
+    const streak = clickStreakRef.current;
+    streak.count = now - streak.at < 700 ? streak.count + 1 : 1;
+    streak.at = now;
+
+    persistStats((s) => {
+      s.clingy = clamp(s.clingy + 3, 0, 100);
+      s.mood = clamp(s.mood + (streak.count <= 2 ? 2 : -4), 0, 100);
+    });
+    const mood = decayStats(statsRef.current).mood;
+
+    if (streak.count >= 4) {
+      playAction("05_生气", 2600);
+      say("再戳我就生气了！", 3000);
+    } else if (streak.count === 3) {
+      playAction("04_挨打", 2200);
+      say("别戳啦…", 2600);
+    } else if (streak.count === 2) {
+      playAction("06_我是最牛的AI", 3400);
+      say(randomOf(DOUBLE_LINES), 4200);
+    } else if (mood < 35) {
+      playAction("04_挨打", 1800);
+      say("唔…想安静一会儿。", 2600);
+    } else {
+      playAction("03_开心", 1600);
+      if (Math.random() < 0.4) say(randomOf(SINGLE_LINES), 2200);
+    }
+  };
+
+  const handleStagePointerLeave = () => {
+    if (pressRef.current && !pressRef.current.moved) {
+      window.clearTimeout(dragTimerRef.current);
+      pressRef.current = null;
     }
   };
 
@@ -390,17 +1134,55 @@ export default function App() {
     return `${m}:${s}`;
   };
 
+  const openExternal = (url?: string) => {
+    if (!url) return;
+    invoke("open_external", { url }).catch(() => {});
+  };
+
+  const markAllRead = () => {
+    setInbox((prev) => prev.map((item) => (item.read ? item : { ...item, read: true })));
+  };
+
+  const openInboxItem = (item: InboxItem) => {
+    setInbox((prev) => prev.map((it) => (it.id === item.id ? { ...it, read: true } : it)));
+    const target = item.actions?.find((a) => a.url);
+    if (target?.url) openExternal(target.url);
+  };
+
   const petPx = Math.round(340 * scale);
+  const quiet = isQuietNow(settings);
 
   return (
     <div className="pet-root">
       {bubble && (
         <div ref={bubbleRef} className="bubble">
-          <button className="bubble-close" onClick={() => setBubble(null)}>
+          <button
+            className="bubble-close"
+            onClick={() => setBubbleQueue((q) => q.slice(1))}
+          >
             ×
           </button>
           <div className="bubble-title">{bubble.title}</div>
-          <div>{bubble.body}</div>
+          <div className="bubble-body">{bubble.body}</div>
+          {bubble.actions && bubble.actions.length > 0 && (
+            <div className="bubble-actions">
+              {bubble.actions.map((act, idx) => (
+                <button
+                  key={`${act.label}-${idx}`}
+                  className="bubble-action"
+                  onClick={() => {
+                    openExternal(act.url);
+                    setBubbleQueue((q) => q.slice(1));
+                  }}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {bubbleQueue.length > 1 && (
+            <div className="bubble-more">还有 {bubbleQueue.length - 1} 条</div>
+          )}
         </div>
       )}
 
@@ -409,7 +1191,7 @@ export default function App() {
           ref={pomoRef}
           className="pomo-pill"
           title="点击取消番茄钟"
-          onClick={() => setPomoSec(null)}
+          onClick={cancelPomodoro}
         >
           🍅 {formatPomo(pomoSec)}
         </div>
@@ -418,7 +1200,10 @@ export default function App() {
       <div
         className="pet-stage"
         style={{ width: petPx, height: petPx }}
-        onMouseDown={handleStageMouseDown}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerLeave={handleStagePointerLeave}
       >
         <canvas ref={canvasRef} className="pet-canvas" width={340} height={340} />
       </div>
@@ -443,11 +1228,7 @@ export default function App() {
               <button
                 key={item.id}
                 className={currentAction === item.id ? "item-btn active" : "item-btn"}
-                onClick={() => {
-                  setPatrolEnabled(item.id === "08_走路");
-                  setCurrentAction(item.id);
-                  setMenuOpen(false);
-                }}
+                onClick={() => selectAction(item.id)}
               >
                 {item.label}
               </button>
@@ -456,35 +1237,81 @@ export default function App() {
         </div>
       )}
 
+      {inboxOpen && (
+        <div ref={inboxRef} className="inbox-popover">
+          <div className="inbox-head">
+            <span>
+              通知收件箱{unread > 0 ? ` · ${unread} 条未读` : ""}
+            </span>
+            <div className="inbox-tools">
+              <button onClick={markAllRead}>全部已读</button>
+              <button onClick={() => setInbox([])}>清空</button>
+            </div>
+          </div>
+          <div className="inbox-list">
+            {inbox.length === 0 && (
+              <div className="inbox-empty">
+                还没有通知。
+                <br />
+                POST http://127.0.0.1:19820/notify 即可收到第一条。
+              </div>
+            )}
+            {inbox.map((item) => (
+              <button
+                key={item.id}
+                className={item.read ? "inbox-item" : "inbox-item unread"}
+                onClick={() => openInboxItem(item)}
+              >
+                <span className="inbox-title">{item.title}</span>
+                <span className="inbox-body">{item.body}</span>
+                <span className="inbox-meta">
+                  {formatClock(item.ts)}
+                  {item.source ? ` · ${item.source}` : ""}
+                  {item.actions?.some((a) => a.url) ? " · 点击打开" : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+          {quiet && <div className="inbox-quiet">🌙 勿扰时段：只收通知，不打扰你</div>}
+        </div>
+      )}
+
       <div ref={quickBarRef} className="quick-bar">
         {pinnedActions.map((item) => (
           <button
             key={item.id}
             className={currentAction === item.id ? "active" : ""}
-            onClick={() => {
-              setPatrolEnabled(item.id === "08_走路");
-              setCurrentAction(item.id);
-              setMenuOpen(false);
-            }}
+            onClick={() => selectAction(item.id)}
           >
             {item.label}
           </button>
         ))}
-        <button
-          className={menuOpen ? "active" : ""}
-          onClick={() => setMenuOpen((o) => !o)}
-        >
+        <button className={menuOpen ? "active" : ""} onClick={() => setMenuOpen((o) => !o)}>
           动作 ▾
         </button>
         <button
+          className={inboxOpen || unread > 0 ? "active" : ""}
+          title="通知收件箱"
+          onClick={() => {
+            setInboxOpen((o) => !o);
+            setMenuOpen(false);
+          }}
+        >
+          📬{unread > 0 ? ` ${unread > 9 ? "9+" : unread}` : ""}
+        </button>
+        <button
           className={pomoSec !== null ? "active" : ""}
-          onClick={() => setPomoSec((prev) => (prev === null ? 25 * 60 : null))}
+          onClick={() => (pomoEndsAt ? cancelPomodoro() : startPomodoro())}
         >
           🍅
         </button>
         <button
           title={muted ? "取消静音" : "静音"}
-          onClick={() => setMuted((m) => !m)}
+          onClick={() => {
+            const next = !muted;
+            setMuted(next);
+            patchSettings({ muted: next });
+          }}
         >
           {muted ? "🔇" : "🔔"}
         </button>

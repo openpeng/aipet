@@ -6,6 +6,10 @@ export interface PetStateSpec {
   frames: string[];
   durationsMs: number[];
   loop: boolean;
+  /** 可选：动作音效/台词文件，相对角色包根目录，例如 "audio/hi.mp3" */
+  audio?: string;
+  /** 可选：音量 0~1，默认 0.7 */
+  volume?: number;
 }
 
 export interface PetManifest {

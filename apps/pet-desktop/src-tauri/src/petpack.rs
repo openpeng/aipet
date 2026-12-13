@@ -63,21 +63,73 @@ pub fn parse_actions_from_manifest(json_str: &str) -> Vec<ActionMeta> {
         .collect()
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivePackRecord {
+    id: String,
+    name: String,
+    dir: String,
+}
+
 pub struct PetPackState {
     pub packs_root: PathBuf,
+    active_file: PathBuf,
     pub active_dir: Mutex<Option<PathBuf>>,
     pub active_actions: Mutex<Vec<ActionMeta>>,
+    pub active_id: Mutex<Option<String>>,
 }
 
 impl PetPackState {
-    pub fn new(packs_root: PathBuf) -> Self {
+    pub fn new(packs_root: PathBuf, active_file: PathBuf) -> Self {
         let _ = fs::create_dir_all(&packs_root);
-        let default_actions = parse_actions_from_manifest(BUNDLED_MANIFEST_JSON);
+        let mut active_dir = None;
+        let mut active_id = None;
+        let mut actions = parse_actions_from_manifest(BUNDLED_MANIFEST_JSON);
+
+        // 恢复上次导入的角色包（重启后不回默认小金）
+        if let Ok(raw) = fs::read_to_string(&active_file) {
+            if let Ok(record) = serde_json::from_str::<ActivePackRecord>(&raw) {
+                let dir = PathBuf::from(&record.dir);
+                let manifest = dir.join("manifest.json");
+                if manifest.is_file() {
+                    if let Ok(text) = fs::read_to_string(&manifest) {
+                        let parsed = parse_actions_from_manifest(&text);
+                        if !parsed.is_empty() {
+                            actions = parsed;
+                            active_dir = Some(dir);
+                            active_id = Some(record.id);
+                        }
+                    }
+                }
+            }
+        }
+
         Self {
             packs_root,
-            active_dir: Mutex::new(None),
-            active_actions: Mutex::new(default_actions),
+            active_file,
+            active_dir: Mutex::new(active_dir),
+            active_actions: Mutex::new(actions),
+            active_id: Mutex::new(active_id),
         }
+    }
+
+    pub fn get_active_id(&self) -> Option<String> {
+        self.active_id.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn persist_active(&self, id: &str, name: &str, dir: &Path) {
+        let record = ActivePackRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            dir: dir.display().to_string(),
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&record) {
+            let _ = fs::write(&self.active_file, json);
+        }
+    }
+
+    fn clear_active_file(&self) {
+        let _ = fs::remove_file(&self.active_file);
     }
 
     pub fn get_active_dir(&self) -> Option<PathBuf> {
@@ -105,6 +157,10 @@ impl PetPackState {
 
     pub fn reset_to_bundled(&self) -> Vec<ActionMeta> {
         self.set_active_dir(None);
+        if let Ok(mut g) = self.active_id.lock() {
+            *g = None;
+        }
+        self.clear_active_file();
         let default_actions = parse_actions_from_manifest(BUNDLED_MANIFEST_JSON);
         self.set_actions(default_actions.clone());
         default_actions
@@ -160,6 +216,10 @@ pub fn import_petpack_zip(zip_path: &Path, state: &PetPackState) -> Result<PetPa
 
     state.set_active_dir(Some(dest_dir.clone()));
     state.set_actions(actions.clone());
+    if let Ok(mut g) = state.active_id.lock() {
+        *g = Some(pack_id.clone());
+    }
+    state.persist_active(&pack_id, &pack_name, &dest_dir);
 
     Ok(PetPackInfo {
         id: pack_id,
