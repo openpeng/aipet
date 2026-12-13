@@ -114,11 +114,15 @@ fn delete_pack(
     id: String,
     state: State<'_, Arc<PetPackState>>,
 ) -> Result<(), String> {
+    // 只有删掉当前正在使用的皮肤才会回退到内置；删别的皮肤不应打断主窗口
+    let was_active = state.get_active_id().as_deref() == Some(id.as_str());
     state.delete_pack(&id)?;
     let actions = state.get_actions();
     let _ = app.emit("actions-updated", &actions);
-    let _ = app.emit("pack-changed", "");
-    let _ = refresh_tray(&app, &state);
+    if was_active {
+        let _ = app.emit("pack-changed", "");
+        let _ = refresh_tray(&app, &state);
+    }
     Ok(())
 }
 

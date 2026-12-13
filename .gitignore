@@ -2,6 +2,7 @@
 node_modules/
 apps/pet-desktop/dist/
 apps/pet-desktop/src-tauri/target/
+apps/pet-desktop/src-tauri/target-check/
 apps/pet-desktop/src-tauri/gen/
 *.msix
 *.log

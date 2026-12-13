@@ -64,7 +64,7 @@ cargo clippy
 
 1. **Webhook**：`POST /notify` → 解析 `NotifyPayload` → 无 `action` 时用 `match_rule(source, title + body)` 补动作与前缀 → `emit("pet-notify")` → `App.handleNotify` 先入收件箱；勿扰时段就此结束，否则弹气泡 + 提示音 + 切动作。
 2. **设置**：设置窗口调 `save_settings` → Rust 钳制并写 JSON → 应用缩放 → `settings-updated` → 主窗口同步 scale / muted。
-3. **换肤**：拖入 `.petpack` → `import_petpack` 解压到 `petpacks/<id>` → 前端 fetch `/petpack/active/manifest.json` → 切到新包；托盘「恢复默认小金」清空 active。
+3. **换肤**：拖入 / 设置窗口 / 市场安装 → Rust 切好 active 后统一 `emit("pack-changed", <id>)`（空串=回内置）→ 主窗口**唯一**在 `pack-changed` 监听器里按 id 加载 `${WEBHOOK_BASE}/petpack/lib/<id>/manifest.json`（内置走 `/petpack/xiaojin`），切动作、弹气泡；其他入口只 `invoke`，不再各自 load。资源 URL 按 id 固定，不用 `/petpack/active/*` 动态别名，避免并发切换时 manifest 与帧来自不同角色。前端 `loadPack` 用递增序号丢弃过期加载结果。
 4. **鼠标穿透**：Rust 每 50ms 发全局光标 → 前端判断气泡 / 快捷栏 / 菜单 / 番茄钟 / 收件箱矩形与 Canvas 像素 alpha → 状态变化时调 `set_ignore_cursor`。UI 或角色不透明像素命中时接收鼠标，其余穿透。
 
 ## 存储
@@ -84,7 +84,7 @@ cargo clippy
 - `webhook.rs` 的路径穿越防护与 `open_external` 的协议白名单是安全边界，不要放宽。
 - 通知不允许绕过 `pushInbox`；动作不允许绕过 `playAction`；不要为了一个功能另起通知通道或计时器。
 - Windows 逻辑用 `cfg` 隔离；新增跨平台调用必须在非 Windows 分支给出可编译实现。
-- 已知底座缺口：单实例、换肤持久化、托盘动作写死、位置 / 番茄钟持久化、穿透取像素性能。详见 [`docs/pet-desktop-roadmap.md`](../../docs/pet-desktop-roadmap.md)，不要误当已实现，也不要重复造轮子。
+- 已知底座缺口：托盘动作写死、位置 / 番茄钟持久化、穿透取像素性能。**换肤持久化与多角色稳定切换已实现**（`pack-changed` 单一通道 + URL 按 id 固定 + 加载序号去重）。详见 [`docs/pet-desktop-roadmap.md`](../../docs/pet-desktop-roadmap.md)，不要误当已实现，也不要重复造轮子。
 - 角色包规范与制作流程见 [`docs/integration-guide.md`](../../docs/integration-guide.md) 和 [`docs/pet-animation-pipeline-sop.md`](../../docs/pet-animation-pipeline-sop.md)；本文件只做导航，不复制细节。
 
 ## 手动验收清单

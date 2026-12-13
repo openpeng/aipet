@@ -311,22 +311,41 @@ export default function App() {
     }
   }, [inbox]);
 
-  const loadManifestFromBase = useCallback(async (baseUrl: string) => {
+  // 加载序号：丢弃过期结果，避免并发加载互相覆盖（多角色闪跳的根因之一）
+  const manifestLoadSeqRef = useRef(0);
+
+  /**
+   * 按角色包 id 加载。null = 内置小金。
+   * 资源 URL 带 id（/petpack/lib/<id>），不用 /petpack/active 动态别名，
+   * 避免切换时 manifest 读到 A、帧却从 B 目录取。
+   */
+  const loadPack = useCallback(async (id: string | null): Promise<PetManifest | null> => {
+    const seq = ++manifestLoadSeqRef.current;
+    const baseUrl = id ? `${WEBHOOK_BASE}/petpack/lib/${id}` : "/petpack/xiaojin";
     try {
       const res = await fetch(`${baseUrl}/manifest.json?t=${Date.now()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: PetManifest = await res.json();
+      if (seq !== manifestLoadSeqRef.current) return null; // 已被更新的加载取代
       imageCacheRef.current.clear();
       alphaMaskRef.current.clear();
       speakerRef.current = getSpeakerName(data);
       setPackBaseUrl(baseUrl);
       setManifest(data);
+      return data;
     } catch (err) {
+      if (seq !== manifestLoadSeqRef.current) return null;
+      // 自定义包缺失（目录被清理等）时回退内置，避免卡在空白
+      if (id) {
+        console.warn("Failed to load pet pack, fallback to bundled:", err);
+        return loadPack(null);
+      }
       console.error("Failed to load pet manifest:", err);
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    loadManifestFromBase("/petpack/xiaojin");
     invoke<AppSettings>("get_settings")
       .then((cfg) => {
         setSettings(cfg);
@@ -338,14 +357,11 @@ export default function App() {
       })
       .catch(() => {});
 
-    // 换肤持久化：重启后恢复上次导入的角色包
+    // 换肤持久化：先查上次角色，再只加载一次对应来源（不再先闪一下内置小金）
     invoke<string | null>("get_active_pack_id")
-      .then((id) => {
-        if (!id) return undefined;
-        return loadManifestFromBase(`${WEBHOOK_BASE}/petpack/active`);
-      })
-      .catch(() => {});
-  }, [loadManifestFromBase]);
+      .then((id) => loadPack(id))
+      .catch(() => loadPack(null));
+  }, [loadPack]);
 
   // Listen to live settings updates from settings window
   useEffect(() => {
@@ -644,15 +660,12 @@ export default function App() {
           kind: "notify",
         });
       } else if (act === "reset_pack") {
-        await invoke("reset_bundled_petpack").catch(() => {});
-        await loadManifestFromBase("/petpack/xiaojin");
-        setCurrentAction("00_待机");
-        enqueueBubble({
-          title: "角色已切换",
-          body: `已恢复默认角色：${speakerRef.current}`,
-          ttlMs: 3000,
-          kind: "notify",
-        });
+        // 与换肤共用 pack-changed 通道，避免重复加载
+        try {
+          await invoke("reset_bundled_petpack");
+        } catch (err) {
+          enqueueBubble({ title: "恢复失败", body: String(err), ttlMs: 3000, kind: "notify" });
+        }
       } else if (act === "toggle_patrol") {
         setPatrolEnabled((prev) => {
           const next = !prev;
@@ -690,16 +703,22 @@ export default function App() {
       }
     }).then((fn) => unlisteners.push(fn));
 
-    // 皮肤切换（设置窗口或托盘触发）
+    // 角色切换唯一通道：设置窗口导入/切换/删除、拖入、市场安装都汇聚到这里。
+    // 后端切换成功后统一发出 pack-changed（载荷为角色 id，空串表示回到内置），
+    // 前端只在这里加载 manifest 与提示，其他入口不再各自 load，避免多通道竞态。
     listen<string>("pack-changed", async (event) => {
       const id = event.payload;
       const custom = Boolean(id) && id !== "__bundled__";
-      await loadManifestFromBase(custom ? `${WEBHOOK_BASE}/petpack/active` : "/petpack/xiaojin");
+      const loaded = await loadPack(custom ? id : null);
+      if (!loaded) return; // 被更新的加载取代，或加载失败
       setPatrolEnabled(false);
-      setCurrentAction("00_待机");
+      // 动作兜底：优先 00_待机，否则取新 manifest 的第一个动作，不硬编码
+      const fallback = loaded.states["00_待机"] ? "00_待机" : Object.keys(loaded.states)[0];
+      setCurrentAction(fallback ?? "00_待机");
+      const name = getSpeakerName(loaded);
       enqueueBubble({
-        title: `${speakerRef.current}换装完成`,
-        body: custom ? "换好了，看看合不合身。" : `已回到内置的${speakerRef.current}。`,
+        title: `${name}换装完成`,
+        body: custom ? `已换上「${name}」，看看合不合身。` : `已回到内置的${name}。`,
         ttlMs: 3200,
         kind: "notify",
       });
@@ -712,15 +731,8 @@ export default function App() {
           const file = event.payload.paths.find((p) => p.toLowerCase().endsWith(".petpack"));
           if (file) {
             try {
-              const info = await invoke<{ id: string; name: string }>("import_petpack", { path: file });
-              await loadManifestFromBase(`${WEBHOOK_BASE}/petpack/active`);
-              setCurrentAction("03_开心");
-              enqueueBubble({
-                title: "角色包导入成功",
-                body: `已切换为：${info.name}`,
-                ttlMs: 4500,
-                kind: "notify",
-              });
+              // 只负责导入；加载/切动作/气泡统一由 pack-changed 处理，避免双通道竞态
+              await invoke("import_petpack", { path: file });
             } catch (err) {
               enqueueBubble({ title: "导入失败", body: String(err), ttlMs: 4500, kind: "notify" });
             }
@@ -735,7 +747,7 @@ export default function App() {
   }, [
     enqueueBubble,
     handleNotify,
-    loadManifestFromBase,
+    loadPack,
     selectAction,
     startPomodoro,
     cancelPomodoro,
