@@ -456,7 +456,7 @@ export default function App() {
     [playStateAudio]
   );
 
-  /** 双击输入框发送：成功则说 AI 的话 + 播它选的动作；失败静默降级固定台词 */
+  /** 双击输入框发送：成功则说 AI 的话 + 播它选的动作；失败给出可见提示 */
   const sendChat = useCallback(async () => {
     const value = chatText.trim();
     if (!value || chatBusy) return;
@@ -468,10 +468,12 @@ export default function App() {
       const reply = got.reply.trim();
       if (reply) say(reply, 4200);
       if (got.action) playAction(got.action, 3400);
-    } catch {
-      // 未配置 key / 断网 / 超时：退回原来的固定台词，不打扰用户
-      playAction("06_我是最牛的AI", 3400);
-      say(randomOf(DOUBLE_LINES), 4200);
+    } catch (err) {
+      // 之前这里静默降级，导致「配置好了但没效果」；现在把原因说出来
+      const msg = String(err);
+      console.warn("chat_with_pet failed:", msg);
+      playAction("04_挨打", 2600);
+      say(`唔…${msg}`, 6000);
     } finally {
       setChatBusy(false);
     }

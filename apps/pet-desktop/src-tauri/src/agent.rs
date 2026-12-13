@@ -17,7 +17,10 @@ use std::{
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com/v1";
 const DEFAULT_MODEL: &str = "deepseek-chat";
 const LOCAL_BASE_URL: &str = "http://127.0.0.1:11434/v1";
-const TIMEOUT_SEC: u32 = 3;
+/// 推理类模型（如 deepseek-v4.1-flash）会把大量 token 花在 reasoning_content 上，
+/// 预算太小会导致正文 content 为 null。这里给足预算，正文长度由提示词约束。
+const MAX_TOKENS: u32 = 900;
+const TIMEOUT_SEC: u32 = 20;
 const MAX_REPLY_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +148,8 @@ fn build_system_prompt(allowed_actions: &[String], memories: &[String]) -> Strin
          说话规则：用中文、口语化、最多两句话、总共不超过60字；\n\
          不要当通用助手，不列清单、不问问题、不给建议、不说「作为AI」；\n\
          语气随和，带一点小脾气和偏心。\n\
+         重要：每一轮都必须先在正文里说一句话，再决定要不要用动作表达情绪；\n\
+         不要只调用动作而不说话。\n\
          你可以用动作表达情绪，但只能从这些 id 里选，且并非每句都要选：{actions}。\n\
          关于用户，你知道的（可能不准，别主动报出来，只在自然时用一句带过）：{recall}。"
     )
@@ -190,7 +195,7 @@ fn build_request_body(
         ],
         "tools": tools,
         "tool_choice": tool_choice,
-        "max_tokens": 200,
+        "max_tokens": MAX_TOKENS,
         "temperature": 0.85,
         "stream": false
     })
@@ -212,7 +217,6 @@ fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<String, String>
     }
     let mut args: Vec<String> = vec![
         "-sS".into(),
-        "--fail".into(),
         "--show-error".into(),
         "--max-time".into(),
         TIMEOUT_SEC.to_string(),
@@ -220,6 +224,9 @@ fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<String, String>
         "=https,http".into(),
         "--proto-redir".into(),
         "=https,http".into(),
+        // 把 HTTP 状态码拼在末尾，失败时能分辨 401 / 404 / 429 / 5xx
+        "--write-out".into(),
+        "\n__STATUS__%{http_code}".into(),
     ];
     if let Some(k) = key {
         let header = format!("Authorization: Bearer {k}\n");
@@ -241,13 +248,40 @@ fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<String, String>
     cleanup(&header_path);
 
     let out = result.map_err(|e| format!("无法启动 curl: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        // 只保留首行，避免把请求细节回传到前端
-        let first = err.lines().next().unwrap_or("请求失败").trim();
-        return Err(format!("请求失败: {first}"));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, status) = match stdout.split_once("\n__STATUS__") {
+        Some((b, s)) => (b.to_string(), s.trim().parse::<u16>().unwrap_or(0)),
+        None => (stdout.clone(), 0),
+    };
+
+    if !(200..300).contains(&status) {
+        let hint = match status {
+            0 => "网络不通或超时".to_string(),
+            401 | 403 => "密钥无效或没有权限".to_string(),
+            404 => "接口地址不对（检查 base URL 是否以 /v1 结尾）".to_string(),
+            429 => "请求太频繁或额度用尽".to_string(),
+            s if s >= 500 => "服务端错误".to_string(),
+            _ => "请求被拒绝".to_string(),
+        };
+        let detail = body
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(120)
+            .collect::<String>();
+        return Err(if detail.is_empty() {
+            format!("请求失败（HTTP {status}：{hint}）")
+        } else {
+            format!("请求失败（HTTP {status}：{hint}）{detail}")
+        });
     }
-    String::from_utf8(out.stdout).map_err(|_| "返回内容不是 UTF-8".to_string())
+
+    if body.trim().is_empty() {
+        return Err("服务端返回空响应".to_string());
+    }
+    Ok(body)
 }
 
 fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, String> {
@@ -258,14 +292,12 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
         .ok_or_else(|| "返回没有 choices".to_string())?;
     let message = &choice["message"];
 
-    let text = message
+    let mut text = message
         .get("content")
         .and_then(|c| c.as_str())
         .unwrap_or("")
         .trim()
-        .chars()
-        .take(MAX_REPLY_CHARS)
-        .collect::<String>();
+        .to_string();
 
     let mut action: Option<String> = None;
     if let Some(calls) = message.get("tool_calls").and_then(|c| c.as_array()) {
@@ -285,13 +317,42 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
         }
     }
 
+    // 推理模型可能只给动作不给正文：这时用动作兜出一句话，避免用户「看不到任何反应」。
+    if text.is_empty() {
+        if let Some(id) = action.as_deref() {
+            text = action_line(id).to_string();
+        }
+    }
+
+    let text = text.chars().take(MAX_REPLY_CHARS).collect::<String>();
+
     if text.is_empty() && action.is_none() {
-        return Err("返回内容为空".to_string());
+        // 把 finish_reason 带出来，便于前端区分「被截断」和「真的空」
+        let reason = choice
+            .get("finish_reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("unknown");
+        return Err(format!("模型没有返回内容（finish_reason={reason}）"));
     }
     Ok(ChatReply {
         reply: text,
         action,
     })
+}
+
+/// 只有动作没有台词时的兜底短句，保证任何情况下气泡都有内容。
+fn action_line(action_id: &str) -> &'static str {
+    match action_id {
+        "01_吃饭" => "先去吃饭吧，我等你。",
+        "02_睡觉" => "我先眯一会儿，你也是。",
+        "03_开心" => "嘿嘿，挺好的。",
+        "04_挨打" => "唔…我懂，今天不容易。",
+        "05_生气" => "这确实该生气。",
+        "06_我是最牛的AI" => "我在呢，说吧。",
+        "07_跳舞" => "给你跳一个，开心点。",
+        "08_走路" => "走两步，换换脑子。",
+        _ => "我在陪着你。",
+    }
 }
 
 /// 单次聊天；任何异常返回 Err，由前端降级到固定台词。
@@ -343,8 +404,56 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_line_when_content_missing() {
+        let raw = r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"function":{"name":"play_action","arguments":"{\"action\":\"04_挨打\"}"}}]}}]}"#;
+        let got = parse_reply(raw, &["04_挨打".to_string()]).unwrap();
+        assert!(!got.reply.is_empty(), "只给动作时也要有台词");
+        assert_eq!(got.action.as_deref(), Some("04_挨打"));
+    }
+
+    #[test]
+    fn empty_reply_reports_finish_reason() {
+        let raw = r#"{"choices":[{"finish_reason":"length","message":{"content":null}}]}"#;
+        let err = parse_reply(raw, &[]).unwrap_err();
+        assert!(err.contains("length"), "错误里要带 finish_reason: {err}");
+    }
+
+    #[test]
     fn api_url_only_http() {
         assert!(ensure_api_url("https://api.deepseek.com/v1").is_ok());
         assert!(ensure_api_url("file:///etc/passwd").is_err());
     }
+
+    /// 真实链路验收：读本机配置与密钥，跑一次真正的 chat()。
+    /// 默认跳过，需要时用 `cargo test -- --ignored --nocapture` 手动执行。
+    #[test]
+    #[ignore]
+    fn live_chat_smoke() {
+        let data = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("com.liudeng.xiaojinpet"))
+            .expect("需要 LOCALAPPDATA");
+        let raw = fs::read_to_string(data.join("settings.json")).expect("读 settings.json");
+        let settings: crate::settings::AppSettings =
+            serde_json::from_str(&raw).expect("解析 settings.json");
+        let state = AgentState::new(data.join("chat_secret.txt"));
+        assert!(state.has_key(), "没有配置密钥");
+        let config = LlmConfig::from_settings(&settings);
+        println!(
+            "provider={} base={} model={}",
+            config.provider, config.base_url, config.model
+        );
+        let actions: Vec<String> = vec![
+            "00_待机".into(),
+            "03_开心".into(),
+            "04_挨打".into(),
+            "05_生气".into(),
+            "06_我是最牛的AI".into(),
+        ];
+        let got = chat("今天好累啊", &config, &state, &actions, &["你最近总是很晚还在。".into()])
+            .expect("chat 应该成功");
+        println!("reply={:?} action={:?}", got.reply, got.action);
+        assert!(!got.reply.trim().is_empty(), "正文不能为空");
+    }
 }
+

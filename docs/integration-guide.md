@@ -278,7 +278,29 @@ python scripts/build_pet_pack.py export-fish --imgs my_imgs --fish-imgs F:\mycod
 
 ---
 
-## 四、 客户端安装与本地构建
+## 四、 AI 聊天配置
+
+设置窗「互动」Tab 里可配置：
+
+| 字段 | 说明 |
+| :--- | :--- |
+| 服务商 | `cloud`（OpenAI 兼容接口）或 `local`（本地 Ollama，免密钥） |
+| 接口地址 | 到 `/v1` 为止，例如 `https://api.deepseek.com/v1` 或内网网关 `http://10.x.x.x:PORT/v1` |
+| 模型 | 如 `deepseek-chat`；网关路由模型按其文档填写 |
+| API Key | 只写入 `chat_secret.txt`，不会回传前端，也不进 `settings.json` |
+
+**推理模型的坑（实测）**：像 `deepseek-v4.1-flash` 这类 `reasoning: true` 的模型，会把输出预算先花在推理上。若 `max_tokens` 太小（例如 200），返回会是 `content: null` + `finish_reason: tool_calls`，表现就是「动作变了但一句话不说」。客户端已把预算提高到 900，并在正文为空时用动作兜一句台词。
+
+**排错**：聊天失败时气泡会直接显示原因（HTTP 状态 + 中文提示，如「密钥无效或没有权限」「接口地址不对」）。也可以手动跑一次真实链路：
+
+```powershell
+cd apps/pet-desktop
+cargo test --manifest-path src-tauri/Cargo.toml live_chat_smoke -- --ignored --nocapture
+```
+
+---
+
+## 五、 客户端安装与本地构建
 
 - **Windows 安装包**：`apps/pet-desktop/src-tauri/target/release/bundle/nsis/XiaojinPet_0.1.0_x64-setup.exe`
 - **免安装可执行文件**：`apps/pet-desktop/src-tauri/target/release/pet-desktop.exe`
