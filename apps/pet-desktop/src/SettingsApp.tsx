@@ -25,6 +25,15 @@ interface MemoryItem {
   weight: number;
 }
 
+const TABS = [
+  { id: "appearance", label: "外观" },
+  { id: "skin", label: "皮肤" },
+  { id: "interaction", label: "互动" },
+  { id: "notify", label: "通知与规则" },
+] as const;
+
+type TabId = (typeof TABS)[number]["id"];
+
 export default function SettingsApp() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [actions, setActions] = useState<ActionMeta[]>([]);
@@ -36,6 +45,7 @@ export default function SettingsApp() {
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
+  const [activeTab, setActiveTab] = useState<TabId>("appearance");
 
   const refreshPacks = () => {
     invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
@@ -217,6 +227,21 @@ export default function SettingsApp() {
         {toast && <span className="settings-toast">{toast}</span>}
       </div>
 
+      <nav className="settings-tabs">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            className={activeTab === tab.id ? "settings-tab active" : "settings-tab"}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      <div className="settings-scroll">
+        {activeTab === "appearance" && (
+          <>
       <section className="settings-card">
         <h2>外观</h2>
         <div className="setting-row">
@@ -269,7 +294,11 @@ export default function SettingsApp() {
           />
         </div>
       </section>
+          </>
+        )}
 
+        {activeTab === "skin" && (
+          <>
       <section className="settings-card">
         <div className="card-head">
           <h2>皮肤库</h2>
@@ -392,7 +421,11 @@ export default function SettingsApp() {
           </div>
         </div>
       </section>
+          </>
+        )}
 
+        {activeTab === "interaction" && (
+          <>
       <section className="settings-card">
         <h2>互动与作息</h2>
         <div className="setting-row">
@@ -508,7 +541,11 @@ export default function SettingsApp() {
           <span className="row-desc">随时把小金藏起来（隐身时通知只进收件箱，再按一次恢复）</span>
         </div>
       </section>
+          </>
+        )}
 
+        {activeTab === "notify" && (
+          <>
       <section className="settings-card">
         <h2>提醒节奏</h2>
         <div className="setting-row">
@@ -657,6 +694,9 @@ export default function SettingsApp() {
           来源匹配的是通知的 App 显示名（系统通知接管）或 payload.source（Webhook），大小写不敏感。
         </div>
       </section>
+          </>
+        )}
+      </div>
     </div>
   );
 
