@@ -6,6 +6,7 @@
 
 - `apps/pet-desktop/` — 桌宠运行时（双窗口 + 托盘 + 本地 HTTP 服务）。模块、IPC 与数据流见 [`apps/pet-desktop/AGENTS.md`](apps/pet-desktop/AGENTS.md)。
 - `scripts/` — 动画生产与接入：`build_pet_pack.py`（切帧 / 去背 / 质心对齐 / 打包）、`action_prompts.json`（9 组动作 Prompt）、`pet-notify.mjs`（一行推送提醒）。
+- `.github/workflows/build-desktop.yml` — GitHub Actions 打包流：Windows NSIS + macOS（Intel / Apple Silicon）DMG；推送 `v*` 标签发草稿 Release，手动触发仅上传 Artifacts。
 - `docs/` — IP 圣经与世界设定、运营方案、3D 交接，以及[接入指南](docs/integration-guide.md)、[动画生产 SOP](docs/pet-animation-pipeline-sop.md)、[桌宠路线图](docs/pet-desktop-roadmap.md)。
 - `poc-pet-animation/dist/xiaojin-v1.petpack` — 可直接拖入客户端的示例角色包。
 - `assets/`、`production/`、`releases/`、`requests/`、`archive/`、根 `index.html` — IP 物料与落地页，已被 `.gitignore` 忽略，只存在于本地；不要当作仓库事实，也不要提交。
