@@ -47,24 +47,28 @@ jobs:
         working-directory: apps/pet-desktop
         run: npm run tauri -- build --bundles nsis
 
-      - name: 构建 Portable 免安装版
-        working-directory: apps/pet-desktop
-        run: npm run tauri -- build --bundles portable
+      - name: 打包 Portable 免安装版（zip）
+        shell: pwsh
+        run: |
+          $release = "apps/pet-desktop/src-tauri/target/release"
+          $stage = "portable-stage/XiaojinPet"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          # Tauri 2 无 portable bundle 目标：直接取 NSIS 构建产出的 exe + dll
+          Get-ChildItem -Path $release -File | Where-Object { $_.Extension -in @('.exe', '.dll') } | Copy-Item -Destination $stage
+          if (-not (Get-ChildItem -Path $stage -Filter '*.exe')) { throw "未找到 release 可执行文件" }
+          New-Item -ItemType Directory -Force -Path "artifacts/portable" | Out-Null
+          Compress-Archive -Path $stage -DestinationPath "artifacts/portable/XiaojinPet-portable.zip" -CompressionLevel Optimal
+          Get-ChildItem -Path "artifacts/portable" | Format-Table Name, Length
 
       - name: 收集安装包
         shell: bash
         run: |
-          mkdir -p artifacts/nsis artifacts/portable
+          mkdir -p artifacts/nsis
           found=0
           for f in apps/pet-desktop/src-tauri/target/release/bundle/nsis/*.exe; do
             [ -e "$f" ] && cp "$f" artifacts/nsis/ && found=1
           done
           [ "$found" -eq 1 ] || { echo "未找到 NSIS 安装包"; exit 1; }
-          found=0
-          for f in apps/pet-desktop/src-tauri/target/release/bundle/portable/*.exe; do
-            [ -e "$f" ] && cp "$f" artifacts/portable/ && found=1
-          done
-          [ "$found" -eq 1 ] || { echo "未找到 Portable 免安装版"; exit 1; }
           ls -lh artifacts/nsis/ artifacts/portable/
 
       - name: 上传 NSIS 安装包
@@ -169,7 +173,7 @@ jobs:
 
             ### 安装包
             - **Windows x64 安装版**：`.exe`（NSIS 安装程序，双击安装）
-            - **Windows x64 免安装版**：`*.exe`（portable，解压即用，无需安装）
+            - **Windows x64 免安装版**：`*-portable.zip`（解压即用，无需安装；需系统已装 WebView2，Win10/11 一般自带）
             - **macOS Apple Silicon (M1/M2/M3)**：`aarch64` 的 `.dmg`
             - **macOS Intel**：`x86_64` 的 `.dmg`
 
