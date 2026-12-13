@@ -150,7 +150,9 @@ def process_sheet(
     return saved
 
 
-def package_petpack(imgs_dir: Path, output_zip: Path, pack_id: str, name: str) -> Path:
+def package_petpack(
+    imgs_dir: Path, output_zip: Path, pack_id: str, name: str, speaker: str | None = None
+) -> Path:
     """Bundle an imgs/ directory into a standard .petpack archive with manifest.json."""
     prompts_file = Path(__file__).with_name("action_prompts.json")
     actions_meta: dict[str, dict] = {}
@@ -183,6 +185,9 @@ def package_petpack(imgs_dir: Path, output_zip: Path, pack_id: str, name: str) -
         "canvasSize": [340, 340],
         "states": states,
     }
+    # 说话主体名（气泡落款）：可选，缺省时客户端从 name 推断
+    if speaker and speaker.strip():
+        manifest["speaker"] = speaker.strip()
 
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -248,6 +253,7 @@ def main() -> None:
     p_pack.add_argument("--out", required=True, type=Path)
     p_pack.add_argument("--id", default="custom-pet")
     p_pack.add_argument("--name", default="Custom Pet")
+    p_pack.add_argument("--speaker", default=None, help="说话气泡的主体名（落款）")
 
     p_fish = sub.add_parser("export-fish", help="Map imgs/ into uTools fish-pet imgs/ directory.")
     p_fish.add_argument("--imgs", required=True, type=Path)
@@ -262,7 +268,7 @@ def main() -> None:
         files = process_sheet(args.src, args.out, args.rows, args.cols, canvas_size=args.size, flood_bg=args.flood_bg)
         print(f"Exported {len(files)} aligned WebP frames to {args.out}")
     elif args.cmd == "pack":
-        out = package_petpack(args.imgs, args.out, args.id, args.name)
+        out = package_petpack(args.imgs, args.out, args.id, args.name, args.speaker)
         print(f"Packaged {out}")
     elif args.cmd == "export-fish":
         n = export_fish_pet(args.imgs, args.fish_imgs)

@@ -16,8 +16,24 @@ export interface PetManifest {
   schemaVersion: string;
   id: string;
   name: string;
+  /** 可选：说话气泡的署名主体名；缺省时从 name 推断 */
+  speaker?: string;
   canvasSize: [number, number];
   states: Record<string, PetStateSpec>;
+}
+
+/**
+ * 取角色说话时的主体名（气泡落款）。
+ * 优先显式 speaker；否则用 name 去掉括号后缀（如「小金（留灯所）」→「小金」）；
+ * 都没有时回退到「小金」，保证旧角色包不改也能跑。
+ */
+export function getSpeakerName(manifest: PetManifest | null | undefined): string {
+  const explicit = manifest?.speaker?.trim();
+  if (explicit) return explicit;
+  const raw = manifest?.name?.trim();
+  if (!raw) return "小金";
+  const stripped = raw.replace(/[（(][^）)]*[）)]/g, "").trim();
+  return stripped || raw;
 }
 
 export interface ActionItem {

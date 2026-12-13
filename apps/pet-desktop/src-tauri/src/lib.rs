@@ -1,3 +1,4 @@
+mod agent;
 mod memory;
 mod petpack;
 mod settings;
@@ -5,6 +6,7 @@ mod webhook;
 mod win_notify;
 mod window_ctrl;
 
+use agent::{AgentState, ChatReply, LlmConfig};
 use memory::{MemoryItem, MemoryState};
 use petpack::{import_petpack_zip, ActionMeta, InstalledPack, PetPackInfo, PetPackState};
 use settings::{AppSettings, SettingsState};
@@ -378,6 +380,40 @@ fn memory_mark_recalled(state: State<'_, Arc<MemoryState>>, id: String) {
     state.mark_recalled(&id);
 }
 
+/// AI 聊天：返回一句话 + 可选动作；失败由前端降级到固定台词。
+/// 记忆只读注入，不在本轮写入；动作 id 用当前角色包做白名单。
+#[tauri::command]
+fn chat_with_pet(
+    text: String,
+    settings: State<'_, Arc<SettingsState>>,
+    agent: State<'_, Arc<AgentState>>,
+    pack: State<'_, Arc<PetPackState>>,
+    memory: State<'_, Arc<MemoryState>>,
+) -> Result<ChatReply, String> {
+    let cfg = settings.get();
+    if !cfg.chat_enabled {
+        return Err("AI 聊天未开启".to_string());
+    }
+    let allowed: Vec<String> = pack.get_actions().into_iter().map(|a| a.id).collect();
+    let memories: Vec<String> = memory
+        .list()
+        .into_iter()
+        .take(2)
+        .map(|m| m.text)
+        .collect();
+    crate::agent::chat(&text, &LlmConfig::from_settings(&cfg), &agent, &allowed, &memories)
+}
+
+#[tauri::command]
+fn has_chat_key(agent: State<'_, Arc<AgentState>>) -> bool {
+    agent.has_key()
+}
+
+#[tauri::command]
+fn set_chat_key(agent: State<'_, Arc<AgentState>>, key: String) -> Result<(), String> {
+    agent.set_key(&key)
+}
+
 fn toggle_visible(app: &tauri::AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
         let visible = win.is_visible().unwrap_or(true);
@@ -499,7 +535,10 @@ pub fn run() {
             memory_list,
             memory_delete,
             memory_clear,
-            memory_mark_recalled
+            memory_mark_recalled,
+            chat_with_pet,
+            has_chat_key,
+            set_chat_key
         ])
         .setup(|app| {
             let data_dir = app
@@ -517,6 +556,10 @@ pub fn run() {
 
             let memory_state = Arc::new(MemoryState::load(data_dir.join("memory.json")));
             app.manage(memory_state.clone());
+
+            // API key 单独存放，get_settings 永不携带它
+            let agent_state = Arc::new(AgentState::new(data_dir.join("chat_secret.txt")));
+            app.manage(agent_state);
 
             let win_notify_state = Arc::new(WinNotifyState::new());
             app.manage(win_notify_state.clone());

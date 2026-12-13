@@ -31,6 +31,18 @@ fn default_dnd_end() -> String {
     "07:30".to_string()
 }
 
+fn default_chat_provider() -> String {
+    "cloud".to_string()
+}
+
+fn default_chat_base_url() -> String {
+    "https://api.deepseek.com/v1".to_string()
+}
+
+fn default_chat_model() -> String {
+    "deepseek-chat".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -72,6 +84,18 @@ pub struct AppSettings {
     /// 皮肤市场目录地址（JSON），留空表示不启用
     #[serde(default)]
     pub market_url: String,
+    /// AI 聊天开关：关闭后双击退回固定台词
+    #[serde(default)]
+    pub chat_enabled: bool,
+    /// cloud / local，本地走 Ollama 兼容端点
+    #[serde(default = "default_chat_provider")]
+    pub chat_provider: String,
+    /// OpenAI 兼容 API 根地址（不含 /chat/completions）
+    #[serde(default = "default_chat_base_url")]
+    pub chat_base_url: String,
+    /// 模型名
+    #[serde(default = "default_chat_model")]
+    pub chat_model: String,
     pub rules: Vec<NotifyRule>,
 }
 
@@ -94,6 +118,10 @@ impl Default for AppSettings {
             pomodoro_ends_at: None,
             memory_enabled: true,
             market_url: String::new(),
+            chat_enabled: false,
+            chat_provider: default_chat_provider(),
+            chat_base_url: default_chat_base_url(),
+            chat_model: default_chat_model(),
             rules: vec![
                 NotifyRule {
                     id: "r1".into(),

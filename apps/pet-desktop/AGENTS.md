@@ -40,6 +40,7 @@ cargo clippy
 | 文件 | 职责 |
 | --- | --- |
 | `lib.rs` | Builder、全部 `#[tauri::command]`、setup（状态、Webhook、托盘、初始位置）、50ms 光标轮询线程、500ms 全屏检测、设置窗口关闭改为隐藏 |
+| `agent.rs` | AI 聊天 P0：复用系统 curl 调 OpenAI 兼容 API（不引 TLS 依赖）、`play_action` function calling、人格提示词 + 记忆只读注入、动作白名单校验、API key 独立文件（只写不读回）；失败返回 Err 由前端降级 |
 | `webhook.rs` | 手写 HTTP/1.1：`GET /health`、`POST /notify`、`GET /petpack/active/*`（拒绝 `ParentDir`）；CORS；`/notify` 未指定 action 时先做规则匹配，再 `emit("pet-notify")` |
 | `settings.rs` | `AppSettings` / `NotifyRule`（camelCase）、`SettingsState` 持久化、`match_rule`（来源 + 关键词，多个用竖线分隔，顺序命中，默认 `03_开心`）、scale 与 idle 钳制 |
 | `petpack.rs` | `PetPackState`、`parse_actions_from_manifest`、ZIP 导入到 `petpacks/<id>`、恢复内置包；`include_str!` 内置 manifest 作为默认动作 |
@@ -49,7 +50,7 @@ cargo clippy
 
 ## IPC 契约
 
-命令：`get_settings` / `save_settings` / `open_settings_window`、`import_petpack` / `reset_bundled_petpack` / `get_active_actions`、`get_win_notify_status` / `enable_win_notify` / `open_windows_notification_settings`、`set_ignore_cursor` / `step_patrol_window`、`open_external`（只放行 `http(s)` / `mailto` / `ms-settings`）。
+命令：`get_settings` / `save_settings` / `open_settings_window`、`import_petpack` / `reset_bundled_petpack` / `get_active_actions`、`get_win_notify_status` / `enable_win_notify` / `open_windows_notification_settings`、`set_ignore_cursor` / `step_patrol_window`、`open_external`（只放行 `http(s)` / `mailto` / `ms-settings`）、`chat_with_pet` / `has_chat_key` / `set_chat_key`。
 
 事件（Rust → 前端）：
 
@@ -71,6 +72,7 @@ cargo clippy
 - 设置：`%LOCALAPPDATA%\com.liudeng.xiaojinpet\settings.json`（`app_local_data_dir`）
 - 角色包：同目录 `petpacks/<pack-id>/`
 - 收件箱：localStorage `xiaojin.inbox.v1`，最多 80 条
+- AI 聊天密钥：`chat_secret.txt`，仅 Rust 侧读写，`get_settings` 永不携带
 - 构建产物：`dist/`、`src-tauri/target/`、`src-tauri/gen/`，均被 gitignore，不要手改
 
 ## 约定与陷阱

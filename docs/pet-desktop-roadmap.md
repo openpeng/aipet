@@ -531,6 +531,14 @@ tickets: [{ id, ts, title, source, kind, from? }] // 本地 JSON，最多 30 张
 
 ## 20. 进度记录
 
+### 2026-12-13 · AI 聊天 P0（C2 最小闭环）
+- 三项拍板：① 记忆不上向量检索，保持 `memory.rs` 规则式；② 云 + 本地都支持，云优先（默认 DeepSeek）；③ function calling 只做最小集 `play_action`。
+- 实现：新增 `src-tauri/src/agent.rs`——复用系统 curl 调 OpenAI 兼容 `/chat/completions`（不引 TLS 依赖、无 sidecar）；tools 只暴露 `play_action`，动作 id 以当前角色包为白名单；人格 system prompt + 最多 2 条记忆只读注入；3 秒超时。
+- 密钥：`chat_secret.txt` 独立文件，curl 用 `-H @file` 传 header 避免 key 进命令行；`get_settings` 永不返回 key，前端只拿 `has_chat_key`。
+- 前端：双击（开启后）弹输入框，`chat_with_pet` 返回 `{reply, action}` → `say` + `playAction`；未配置 key / 超时 / 断网静默降级固定台词。设置页「互动」Tab 加 AI 聊天卡片（开关 / 云本地切换 / 地址 / 模型 / 密钥）。
+- 边界：本轮不写记忆、不做多轮上下文、不做流式，符合 §7「不常驻聊天窗口、单次 ≤3 秒、key 不进渲染进程」。
+- 验证：`npm run build` ✅；Rust 因本机无 cargo 未编译（3 个纯逻辑单测随 `cargo test` 跑）；真机 curl 的 `-H @file` 与中文临时路径需实测。
+
 ### 2026-12-13 · rev5 落地（M1 + 底座）
 
 **已完成**

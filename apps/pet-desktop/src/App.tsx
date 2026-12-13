@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   extractActionItems,
+  getSpeakerName,
   groupActionItems,
   PetManifest,
 } from "./state/petMachine";
@@ -42,6 +43,11 @@ interface NotifyPayload {
   durationMs?: number;
   source?: string;
   actions?: BubbleAction[] | null;
+}
+
+interface ChatReply {
+  reply: string;
+  action?: string | null;
 }
 
 const WEBHOOK_BASE = "http://127.0.0.1:19820";
@@ -134,7 +140,7 @@ const MIRRORABLE = new Set([
 
 const SINGLE_LINES = ["在的！", "嘿嘿~", "戳我干嘛？", "今天也要加油鸭", "我在看着你哦"];
 const DOUBLE_LINES = [
-  "我是最牛的 AI 小金！",
+  "我是最牛的 AI {name}！",
   "要不要起来喝口水？",
   "已经陪你很久啦，伸个懒腰吧",
 ];
@@ -197,7 +203,7 @@ export default function App() {
   const [bubbleQueue, setBubbleQueue] = useState<BubbleMsg[]>([
     {
       id: 0,
-      title: "小金已上线",
+      title: "已上线",
       body: "点我一下会开心，连点会生气；双击和我说话。Webhook: 127.0.0.1:19820/notify",
       ttlMs: 7000,
       kind: "notify",
@@ -205,6 +211,9 @@ export default function App() {
   ]);
   const [inbox, setInbox] = useState<InboxItem[]>(() => loadInbox());
   const [inboxOpen, setInboxOpen] = useState<boolean>(false);
+  const [chatOpen, setChatOpen] = useState<boolean>(false);
+  const [chatText, setChatText] = useState<string>("");
+  const [chatBusy, setChatBusy] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +221,8 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pomoRef = useRef<HTMLDivElement | null>(null);
   const inboxRef = useRef<HTMLDivElement | null>(null);
+  const chatRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   const bubble = bubbleQueue[0] ?? null;
   const unread = useMemo(() => inbox.filter((item) => !item.read).length, [inbox]);
@@ -252,6 +263,7 @@ export default function App() {
   // 事件监听里需要读取的最新值
   const settingsRef = useRef<AppSettings | null>(null);
   const manifestRef = useRef<PetManifest | null>(null);
+  const speakerRef = useRef<string>("小金");
   const mutedRef = useRef<boolean>(false);
   const packBaseRef = useRef<string>("/petpack/xiaojin");
   const facingRef = useRef<boolean>(false);
@@ -305,6 +317,7 @@ export default function App() {
       const data: PetManifest = await res.json();
       imageCacheRef.current.clear();
       alphaMaskRef.current.clear();
+      speakerRef.current = getSpeakerName(data);
       setPackBaseUrl(baseUrl);
       setManifest(data);
     } catch (err) {
@@ -372,7 +385,9 @@ export default function App() {
 
   const say = useCallback(
     (text: string, ttlMs = 2600) => {
-      enqueueBubble({ title: "小金", body: text, ttlMs, kind: "chat" });
+      const who = speakerRef.current;
+      const body = text.split("{name}").join(who);
+      enqueueBubble({ title: who, body, ttlMs, kind: "chat" });
     },
     [enqueueBubble]
   );
@@ -424,6 +439,27 @@ export default function App() {
     },
     [playStateAudio]
   );
+
+  /** 双击输入框发送：成功则说 AI 的话 + 播它选的动作；失败静默降级固定台词 */
+  const sendChat = useCallback(async () => {
+    const value = chatText.trim();
+    if (!value || chatBusy) return;
+    setChatBusy(true);
+    setChatOpen(false);
+    setChatText("");
+    try {
+      const got = await invoke<ChatReply>("chat_with_pet", { text: value });
+      const reply = got.reply.trim();
+      if (reply) say(reply, 4200);
+      if (got.action) playAction(got.action, 3400);
+    } catch {
+      // 未配置 key / 断网 / 超时：退回原来的固定台词，不打扰用户
+      playAction("06_我是最牛的AI", 3400);
+      say(randomOf(DOUBLE_LINES), 4200);
+    } finally {
+      setChatBusy(false);
+    }
+  }, [chatText, chatBusy, say, playAction]);
 
   const pushInbox = useCallback((item: Omit<InboxItem, "id" | "ts" | "read">) => {
     setInbox((prev) =>
@@ -613,7 +649,7 @@ export default function App() {
         setCurrentAction("00_待机");
         enqueueBubble({
           title: "角色已切换",
-          body: "已恢复默认角色：小金",
+          body: `已恢复默认角色：${speakerRef.current}`,
           ttlMs: 3000,
           kind: "notify",
         });
@@ -623,7 +659,9 @@ export default function App() {
           setCurrentAction(next ? "08_走路" : "00_待机");
           enqueueBubble({
             title: "巡逻模式",
-            body: next ? "小金开始在桌面巡逻啦~" : "小金停下来休息了。",
+            body: next
+              ? `${speakerRef.current}开始在桌面巡逻啦~`
+              : `${speakerRef.current}停下来休息了。`,
             ttlMs: 3000,
             kind: "notify",
           });
@@ -644,7 +682,7 @@ export default function App() {
       const pending = inboxItemsRef.current.filter((item) => !item.read).length;
       if (pending > 0) {
         enqueueBubble({
-          title: "小金回来了",
+          title: `${speakerRef.current}回来了`,
           body: `隐身期间收到 ${pending} 条通知，都在收件箱里。`,
           ttlMs: 5000,
           kind: "notify",
@@ -660,8 +698,8 @@ export default function App() {
       setPatrolEnabled(false);
       setCurrentAction("00_待机");
       enqueueBubble({
-        title: "皮肤已切换",
-        body: custom ? "换好了，看看合不合身。" : "已回到内置的小金。",
+        title: `${speakerRef.current}换装完成`,
+        body: custom ? "换好了，看看合不合身。" : `已回到内置的${speakerRef.current}。`,
         ttlMs: 3200,
         kind: "notify",
       });
@@ -1004,7 +1042,8 @@ export default function App() {
           hitRect(quickBarRef.current) ||
           hitRect(menuRef.current) ||
           hitRect(pomoRef.current) ||
-          hitRect(inboxRef.current);
+          hitRect(inboxRef.current) ||
+          hitRect(chatRef.current);
 
         const canvas = canvasRef.current;
         if (!uiHit && canvas) {
@@ -1125,8 +1164,14 @@ export default function App() {
       playAction("04_挨打", 2200);
       say("别戳啦…", 2600);
     } else if (streak.count === 2) {
-      playAction("06_我是最牛的AI", 3400);
-      say(randomOf(DOUBLE_LINES), 4200);
+      if (settingsRef.current?.chatEnabled) {
+        setChatText("");
+        setChatOpen(true);
+        window.setTimeout(() => chatInputRef.current?.focus(), 0);
+      } else {
+        playAction("06_我是最牛的AI", 3400);
+        say(randomOf(DOUBLE_LINES), 4200);
+      }
     } else if (mood < 35) {
       playAction("04_挨打", 1800);
       say("唔…想安静一会儿。", 2600);
@@ -1198,6 +1243,35 @@ export default function App() {
           {bubbleQueue.length > 1 && (
             <div className="bubble-more">还有 {bubbleQueue.length - 1} 条</div>
           )}
+        </div>
+      )}
+
+      {chatOpen && (
+        <div ref={chatRef} className="chat-input-box">
+          <input
+            ref={chatInputRef}
+            className="chat-input"
+            value={chatText}
+            maxLength={120}
+            placeholder="跟小金说两句…"
+            onChange={(e) => setChatText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void sendChat();
+              } else if (e.key === "Escape") {
+                setChatOpen(false);
+              }
+              e.stopPropagation();
+            }}
+          />
+          <button
+            className="chat-send"
+            disabled={chatBusy || !chatText.trim()}
+            onClick={() => void sendChat()}
+          >
+            发送
+          </button>
         </div>
       )}
 

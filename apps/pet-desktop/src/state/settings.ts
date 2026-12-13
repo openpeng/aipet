@@ -30,6 +30,14 @@ export interface AppSettings {
   memoryEnabled: boolean;
   /** 皮肤市场目录地址（JSON） */
   marketUrl: string;
+  /** AI 聊天开关：关闭后双击退回固定台词 */
+  chatEnabled: boolean;
+  /** cloud / local */
+  chatProvider: string;
+  /** OpenAI 兼容 API 根地址 */
+  chatBaseUrl: string;
+  /** 模型名 */
+  chatModel: string;
   rules: NotifyRule[];
 }
 
@@ -47,6 +55,10 @@ export const SETTINGS_FALLBACK: AppSettings = {
   dndEnd: "07:30",
   memoryEnabled: true,
   marketUrl: "",
+  chatEnabled: false,
+  chatProvider: "cloud",
+  chatBaseUrl: "https://api.deepseek.com/v1",
+  chatModel: "deepseek-chat",
   rules: [],
 };
 

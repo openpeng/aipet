@@ -95,6 +95,53 @@ body,
   color: #ffffff;
 }
 
+.chat-input-box {
+  position: absolute;
+  top: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: rgba(24, 28, 37, 0.96);
+  border: 1px solid rgba(246, 185, 92, 0.6);
+  border-radius: 12px;
+  padding: 6px 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  z-index: 40;
+  animation: popIn 0.18s ease-out;
+}
+
+.chat-input {
+  width: 196px;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f7f4eb;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.chat-input::placeholder {
+  color: #8a94a3;
+}
+
+.chat-send {
+  background: #f6b95c;
+  color: #181b22;
+  border: none;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chat-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .pomo-pill {
   position: absolute;
   top: 66px;

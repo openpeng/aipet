@@ -46,6 +46,8 @@ export default function SettingsApp() {
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [activeTab, setActiveTab] = useState<TabId>("appearance");
+  const [hasChatKey, setHasChatKey] = useState(false);
+  const [chatKeyDraft, setChatKeyDraft] = useState("");
 
   const refreshPacks = () => {
     invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
@@ -110,6 +112,22 @@ export default function SettingsApp() {
     invoke<MemoryItem[]>("memory_list").then(setMemories).catch(() => {});
   };
 
+  const refreshChatKey = () => {
+    invoke<boolean>("has_chat_key").then(setHasChatKey).catch(() => {});
+  };
+
+  const saveChatKey = async () => {
+    const clearing = !chatKeyDraft.trim();
+    try {
+      await invoke("set_chat_key", { key: chatKeyDraft });
+      setChatKeyDraft("");
+      refreshChatKey();
+      flash(clearing ? "已清除密钥" : "密钥已保存到本机");
+    } catch (err) {
+      flash(`保存密钥失败: ${err}`);
+    }
+  };
+
   const deleteMemory = async (id: string) => {
     await invoke("memory_delete", { id }).catch(() => {});
     refreshMemories();
@@ -126,6 +144,7 @@ export default function SettingsApp() {
     invoke<WinNotifyStatus>("get_win_notify_status").then(setWinStatus).catch(console.error);
     refreshMemories();
     refreshPacks();
+    refreshChatKey();
 
     let unlisten: (() => void) | undefined;
     let unlistenPack: (() => void) | undefined;
@@ -205,7 +224,7 @@ export default function SettingsApp() {
           actions: [{ label: "打开系统通知设置", url: "ms-settings:notifications" }],
         }),
       });
-      flash("已推送测试通知到小金");
+      flash("已推送测试通知");
     } catch (err) {
       flash(`推送失败: ${err}`);
     }
@@ -539,6 +558,95 @@ export default function SettingsApp() {
         <div className="webhook-box">
           <code>Ctrl + Shift + H</code>
           <span className="row-desc">随时把小金藏起来（隐身时通知只进收件箱，再按一次恢复）</span>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <div className="card-head">
+          <h2>AI 聊天</h2>
+          <span className="row-desc">双击小金说话</span>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">开启 AI 聊天</div>
+            <div className="row-desc">关闭时双击仍是固定台词；开启后双击弹输入框</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.chatEnabled}
+            onChange={(e) => persist({ ...settings, chatEnabled: e.target.checked })}
+          />
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">接口来源</div>
+            <div className="row-desc">云端默认 DeepSeek；本地填 Ollama 的 11434 端口</div>
+          </div>
+          <select
+            className="input"
+            value={settings.chatProvider}
+            onChange={(e) => {
+              const local = e.target.value === "local";
+              persist({
+                ...settings,
+                chatProvider: local ? "local" : "cloud",
+                chatBaseUrl: local ? "http://127.0.0.1:11434/v1" : "https://api.deepseek.com/v1",
+                chatModel: local ? "qwen2.5:3b" : "deepseek-chat",
+              });
+            }}
+          >
+            <option value="cloud">云端（优先）</option>
+            <option value="local">本地 Ollama</option>
+          </select>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">接口地址</div>
+            <div className="row-desc">OpenAI 兼容根地址，不含 /chat/completions</div>
+          </div>
+          <input
+            className="input"
+            value={settings.chatBaseUrl}
+            onChange={(e) => persist({ ...settings, chatBaseUrl: e.target.value })}
+            style={{ width: 250 }}
+          />
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">模型</div>
+            <div className="row-desc">如 deepseek-chat / qwen2.5:3b</div>
+          </div>
+          <input
+            className="input"
+            value={settings.chatModel}
+            onChange={(e) => persist({ ...settings, chatModel: e.target.value })}
+            style={{ width: 160 }}
+          />
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-title">API 密钥</div>
+            <div className="row-desc">
+              {hasChatKey ? "已保存，仅存本机、不回传前端" : "未配置；本地 Ollama 可不填"}
+            </div>
+          </div>
+          <div className="scale-controls">
+            <input
+              className="input"
+              type="password"
+              value={chatKeyDraft}
+              placeholder={hasChatKey ? "留空并保存 = 清除" : "sk-..."}
+              onChange={(e) => setChatKeyDraft(e.target.value)}
+              style={{ width: 170 }}
+            />
+            <button className="btn" onClick={() => void saveChatKey()}>
+              保存
+            </button>
+          </div>
+        </div>
+        <div className="webhook-box">
+          <code>超时或断网自动说固定台词</code>
+          <span className="row-desc">单次最多两句、约 3 秒内；小金只表达情绪，不当通用助手</span>
         </div>
       </section>
           </>
