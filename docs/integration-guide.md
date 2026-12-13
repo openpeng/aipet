@@ -183,13 +183,14 @@ my-pet.petpack
 
 ### 2. 手把手制作角色动画教程（从零到 `.petpack`）
 
-仓库已沉淀全套脚本与 Prompt 模版（深度避坑细节另见 [pet-animation-pipeline-sop.md](file:///F:/gogog/liudeng-ip/docs/pet-animation-pipeline-sop.md)）：
-- Prompt 模版库：[action_prompts.json](file:///F:/gogog/liudeng-ip/scripts/action_prompts.json)
-- 处理与打包 CLI：[build_pet_pack.py](file:///F:/gogog/liudeng-ip/scripts/build_pet_pack.py)
+仓库已沉淀全套脚本与 Prompt 模版（深度避坑细节另见 [pet-animation-pipeline-sop.md](pet-animation-pipeline-sop.md)）：
+- Prompt 模版库：[action_prompts.json](../scripts/action_prompts.json)
+- 处理与打包 CLI：[build_pet_pack.py](../scripts/build_pet_pack.py)
 
 #### 第 1 步：准备 1 张基准参考图
 - 选一张**未缩放、清晰、干净的单角色全身正面图**（如果是多视图设定图，确保背景干净、不要带大面积复杂街道场景稀释注意力）。
 - **切忌拿 AI 二次生成的图往后接力**，每多传一代画风和纹理细节就会漂移一次。
+- **有参考图就走 edit 模式**：把这张图作为 image 输入生图工具，在 prompt 里用「严格保持 image 1 中角色的所有特征」锁定形象；比第 2 步的纯文字 `--style` 描述漂移更小。只有没有参考图、或想换全新画风时才走文字路线。
 
 #### 第 2 步：导出 9 组动作的标准 Prompt
 直接运行脚本即可打印 9 组动作的现成 Prompt；如果要做自己的新角色，可通过 `--style` 替换角色外貌与画风描述：
@@ -208,12 +209,15 @@ python scripts/build_pet_pack.py prompts --style "一只橘白相间的小猫，
   - `00_待机`：用 **`2×2`（4 帧，宽高比 `1:1`）**，待机微动最稳；
   - 其余 8 组动作（`01_吃饭` ~ `08_走路`）：推荐 **`3×2`（6 帧，宽高比 `3:2`）**，单格像素高、动作过渡顺滑且不容易崩。
 - **防跑偏要点**：
-  1. 背景必须是**纯白（`#FFFFFF`）**，明确写明“无网格线、无边框、无文字、无地面阴影”；
+  1. 背景必须是**纯白（`#FFFFFF`）**，明确写明“无网格线、无边框、无文字、无地面阴影”。**不要尝试让 AI 直出透明背景**——主流生图模型（如 hy-image 系）不支持，会直接报错且不生成；统一白底生成后走第 4 步 `--flood-bg` 去背；
   2. 避开强先验物体名词（例如写“纸灯笼”容易被画成圆灯笼），改用几何与材质描述；
-  3. 手持道具（如饭碗）避免纯白，改用浅米色/浅灰，防止后续抠图误伤。
+  3. 手持道具（如饭碗）避免纯白，改用浅米色/浅灰，防止后续抠图误伤；
+  4. 每帧单独写清表情与姿态，并强调「瞳孔居中对称、不要斜视/翻白眼」「脚底清晰可见」，否则容易出现斜视眼、缺腿、帧间手势漂移。
 
 #### 第 4 步：去背、切分与防抖对齐
 生成整张精灵图后，用脚本一键切分成 `340×340` 透明 `.webp` 并按**躯干质心**对齐（防止单边伸手/抬脚导致播放时身体左右横跳）：
+
+> **⚠️ 对齐失效场景**：若各格角色大小不一，或角色身边有独立小元素（飘出的 `Z`、星星、怒气符号），通用质心对齐会失准，播放时**上下跳**。此时需按主体色域重新求 bbox、统一主体高度、脚底对齐同一水平线，详见 [SOP §4.2](pet-animation-pipeline-sop.md)。
 
 ```powershell
 # 方式 A：纯白底精灵图，直接加 --flood-bg 从画布外围泛洪去背（不伤内部白色像素）
@@ -224,9 +228,12 @@ python scripts/build_pet_pack.py slice --src sheet_idle_nobg.png --out my_imgs/0
 ```
 
 #### 第 5 步：质检与优中选优
-打开切分输出目录检查每帧透明图（或参考 `poc-pet-animation/xiaojin-pack/preview.html` 做本地动效预览）：
-- 确认每帧四肢/道具完整、脚底不缺件、边缘无白边杂点；
-- 若 6 帧中偶有 1 帧瑕疵，可删掉瑕疵帧并按 `frame_1.webp` ~ `frame_N.webp` 重新编号，或单独重抽该动作。
+- **必须做动态预览**：逐帧静态检查看不出跳动/闪烁。做一个 `preview.html` 让各组动作同时循环播放（支持 1x/慢放/快放/单帧），一眼发现对齐与表情问题（可直接复用 `generated-images/pink-robot-actions/preview.html`，改其中的动作清单即可）。
+- 质检清单：连续播放无上下/左右跳、每帧四肢道具完整脚底不缺件、表情连贯无斜视翻白眼、帧间大小一致。
+- **瑕疵返修分三类**（不要一律删帧重编号）：
+  - 几何/缺件（少一只手、道具没了）→ 单独重抽该帧或删帧重新编号；
+  - **表情/眼睛（斜视、歪嘴）→ 必须重做整张 sheet** 并强化对应帧 prompt，单帧重抽与前后帧对不上；
+  - 对齐跳动 → 不改图，走 [SOP §4.2](pet-animation-pipeline-sop.md) 兜底脚本重新切帧。
 
 #### 第 6 步：打包为 `.petpack` 或同步到 uTools
 
