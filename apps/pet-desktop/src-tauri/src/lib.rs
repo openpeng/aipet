@@ -398,7 +398,16 @@ fn chat_with_pet(
     if !cfg.chat_enabled {
         return Err("AI 聊天未开启".to_string());
     }
-    let allowed: Vec<String> = pack.get_actions().into_iter().map(|a| a.id).collect();
+    let allowed: Vec<agent::ActionOption> = pack
+        .get_actions()
+        .into_iter()
+        .map(|a| agent::ActionOption {
+            id: a.id,
+            label: a.label,
+            description: a.description,
+            tags: a.tags,
+        })
+        .collect();
     let memories: Vec<String> = memory
         .list()
         .into_iter()

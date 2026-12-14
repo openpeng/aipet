@@ -132,11 +132,40 @@ fn ensure_api_url(base: &str) -> Result<String, String> {
     Ok(format!("{}/chat/completions", base.trim_end_matches('/')))
 }
 
-fn build_system_prompt(allowed_actions: &[String], memories: &[String]) -> String {
+/// 候选动作：id 之外还要带上「什么时候用」，否则模型只能靠 id 猜
+#[derive(Debug, Clone)]
+pub struct ActionOption {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub tags: Vec<String>,
+}
+
+impl ActionOption {
+    fn to_prompt_line(&self) -> String {
+        let desc = if self.description.trim().is_empty() {
+            self.label.clone()
+        } else {
+            self.description.trim().to_string()
+        };
+        let tags = if self.tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", self.tags.join(","))
+        };
+        format!("- {}（{}）：{}{}", self.id, self.label, desc, tags)
+    }
+}
+
+fn build_system_prompt(allowed_actions: &[ActionOption], memories: &[String]) -> String {
     let actions = if allowed_actions.is_empty() {
         "（当前角色包没有可用动作，不要调用 play_action）".to_string()
     } else {
-        allowed_actions.join(" / ")
+        allowed_actions
+            .iter()
+            .map(|a| a.to_prompt_line())
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let recall = if memories.is_empty() {
         "（暂无）".to_string()
@@ -150,7 +179,7 @@ fn build_system_prompt(allowed_actions: &[String], memories: &[String]) -> Strin
          语气随和，带一点小脾气和偏心。\n\
          重要：每一轮都必须先在正文里说一句话，再决定要不要用动作表达情绪；\n\
          不要只调用动作而不说话。\n\
-         你可以用动作表达情绪，但只能从这些 id 里选，且并非每句都要选：{actions}。\n\
+         动作可选下面这些，按「什么时候适合」挑一个最贴切的，也可以不选：\n{actions}\n\
          关于用户，你知道的（可能不准，别主动报出来，只在自然时用一句带过）：{recall}。"
     )
 }
@@ -159,8 +188,9 @@ fn build_request_body(
     config: &LlmConfig,
     system: &str,
     user_text: &str,
-    allowed_actions: &[String],
+    allowed_actions: &[ActionOption],
 ) -> String {
+    let ids: Vec<&str> = allowed_actions.iter().map(|a| a.id.as_str()).collect();
     let tools = if allowed_actions.is_empty() {
         json!([])
     } else {
@@ -168,13 +198,14 @@ fn build_request_body(
             "type": "function",
             "function": {
                 "name": "play_action",
-                "description": "根据此刻的情绪播放一个动作",
+                "description": "根据此刻的情绪播放一个动作。只在与台词自然搭配时调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": allowed_actions
+                            "enum": ids,
+                            "description": "动作 id，含义见系统提示里的动作清单"
                         }
                     },
                     "required": ["action"]
@@ -355,12 +386,12 @@ fn action_line(action_id: &str) -> &'static str {
     }
 }
 
-/// 单次聊天；任何异常返回 Err，由前端降级到固定台词。
+/// 单次聊天；任何异常返回 Err，由前端提示原因。
 pub fn chat(
     user_text: &str,
     config: &LlmConfig,
     state: &AgentState,
-    allowed_actions: &[String],
+    allowed_actions: &[ActionOption],
     memories: &[String],
 ) -> Result<ChatReply, String> {
     let text = user_text.trim();
@@ -380,7 +411,8 @@ pub fn chat(
     let system = build_system_prompt(allowed_actions, memories);
     let body = build_request_body(config, &system, text, allowed_actions);
     let raw = curl_post(&url, &body, key.as_deref())?;
-    parse_reply(&raw, allowed_actions)
+    let ids: Vec<String> = allowed_actions.iter().map(|a| a.id.clone()).collect();
+    parse_reply(&raw, &ids)
 }
 
 #[cfg(test)]
@@ -443,14 +475,19 @@ mod tests {
             "provider={} base={} model={}",
             config.provider, config.base_url, config.model
         );
-        let actions: Vec<String> = vec![
-            "00_待机".into(),
-            "03_开心".into(),
-            "04_挨打".into(),
-            "05_生气".into(),
-            "06_我是最牛的AI".into(),
-        ];
-        let got = chat("今天好累啊", &config, &state, &actions, &["你最近总是很晚还在。".into()])
+        // 直接用内置角色包的真实动作，验证 manifest 的 description/tags 能流到提示词
+        let actions: Vec<ActionOption> = crate::petpack::bundled_actions()
+            .into_iter()
+            .map(|a| ActionOption {
+                id: a.id,
+                label: a.label,
+                description: a.description,
+                tags: a.tags,
+            })
+            .collect();
+        let probe = std::env::var("CHAT_PROBE_TEXT").unwrap_or_else(|_| "今天好累啊".to_string());
+        println!("probe={probe}");
+        let got = chat(&probe, &config, &state, &actions, &["你最近总是很晚还在。".into()])
             .expect("chat 应该成功");
         println!("reply={:?} action={:?}", got.reply, got.action);
         assert!(!got.reply.trim().is_empty(), "正文不能为空");

@@ -11,6 +11,11 @@
     "00_待机": {
       "label": "待机",
       "group": "日常",
+      "description": "安静站着、轻微呼吸。没话说、只是陪着的时候。",
+      "tags": [
+        "idle",
+        "calm"
+      ],
       "quickBar": true,
       "dir": "frames/00_待机",
       "frames": [
@@ -30,6 +35,11 @@
     "01_吃饭": {
       "label": "干饭",
       "group": "日常",
+      "description": "小口吃东西。用户提到吃饭、饿了、外卖、午饭晚饭时。",
+      "tags": [
+        "hungry",
+        "daily"
+      ],
       "quickBar": false,
       "dir": "frames/01_吃饭",
       "frames": [
@@ -53,6 +63,11 @@
     "02_睡觉": {
       "label": "睡觉",
       "group": "日常",
+      "description": "躺下睡觉、呼吸变慢。深夜，或用户说困了累了时。",
+      "tags": [
+        "sleepy",
+        "night"
+      ],
       "quickBar": false,
       "dir": "frames/02_睡觉",
       "frames": [
@@ -76,6 +91,11 @@
     "03_开心": {
       "label": "开心",
       "group": "情绪",
+      "description": "蹦跳、眼睛发亮。被夸、收到好消息、任务完成时。",
+      "tags": [
+        "happy",
+        "celebrate"
+      ],
       "quickBar": false,
       "dir": "frames/03_开心",
       "frames": [
@@ -99,6 +119,11 @@
     "04_挨打": {
       "label": "委屈",
       "group": "情绪",
+      "description": "委屈地缩一下（不是真被打）。被冷落、被凶，或想安慰用户时。",
+      "tags": [
+        "comfort",
+        "sad"
+      ],
       "quickBar": false,
       "dir": "frames/04_挨打",
       "frames": [
@@ -122,6 +147,11 @@
     "05_生气": {
       "label": "生气",
       "group": "情绪",
+      "description": "鼓脸跺脚。用户吐槽、事情不顺，该一起生气的时候。",
+      "tags": [
+        "angry",
+        "complain"
+      ],
       "quickBar": false,
       "dir": "frames/05_生气",
       "frames": [
@@ -145,6 +175,11 @@
     "06_我是最牛的AI": {
       "label": "最牛AI",
       "group": "互动",
+      "description": "骄傲地挺胸。被问到能力、被夸聪明、想出风头时。",
+      "tags": [
+        "proud",
+        "showoff"
+      ],
       "quickBar": false,
       "dir": "frames/06_我是最牛的AI",
       "frames": [
@@ -168,6 +203,11 @@
     "07_跳舞": {
       "label": "跳舞",
       "group": "互动",
+      "description": "摇摆跳舞。庆祝、周五、想放松一下的时候。",
+      "tags": [
+        "celebrate",
+        "happy"
+      ],
       "quickBar": false,
       "dir": "frames/07_跳舞",
       "frames": [
@@ -191,6 +231,11 @@
     "08_走路": {
       "label": "巡逻",
       "group": "日常",
+      "description": "左右走两步。需要换换脑子、动一动的时候。",
+      "tags": [
+        "move",
+        "restless"
+      ],
       "quickBar": true,
       "dir": "frames/08_走路",
       "frames": [

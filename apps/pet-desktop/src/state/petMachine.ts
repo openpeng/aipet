@@ -2,6 +2,10 @@ export interface PetStateSpec {
   label?: string;
   group?: string;
   quickBar?: boolean;
+  /** 给模型看的语义说明：什么时候适合做这个动作 */
+  description?: string;
+  /** 语义标签，便于跨角色包映射：happy / comfort / sleepy ... */
+  tags?: string[];
   dir: string;
   frames: string[];
   durationsMs: number[];
@@ -41,6 +45,8 @@ export interface ActionItem {
   label: string;
   group: string;
   quickBar: boolean;
+  description?: string;
+  tags?: string[];
 }
 
 export function getActionLabel(id: string, spec?: PetStateSpec): string {
@@ -56,6 +62,8 @@ export function extractActionItems(manifest: PetManifest | null): ActionItem[] {
     label: getActionLabel(id, spec),
     group: spec.group ?? "其他",
     quickBar: Boolean(spec.quickBar),
+    description: spec.description,
+    tags: spec.tags,
   }));
 }
 

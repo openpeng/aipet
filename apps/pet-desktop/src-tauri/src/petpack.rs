@@ -16,6 +16,12 @@ pub struct ActionMeta {
     pub id: String,
     pub label: String,
     pub group: String,
+    /// 给模型看的语义说明：什么时候适合做这个动作
+    #[serde(default)]
+    pub description: String,
+    /// 语义标签，便于跨角色包做映射：happy / comfort / sleepy ...
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +37,8 @@ pub struct PetPackInfo {
 struct RawStateEntry {
     label: Option<String>,
     group: Option<String>,
+    description: Option<String>,
+    tags: Option<Vec<String>>,
     dir: Option<String>,
     frames: Option<Vec<String>>,
 }
@@ -42,6 +50,11 @@ struct RawManifest {
     author: Option<String>,
     cover: Option<String>,
     states: Option<BTreeMap<String, RawStateEntry>>,
+}
+
+/// 内置角色包的动作（含 description/tags），供 AI 提示与测试复用。
+pub fn bundled_actions() -> Vec<ActionMeta> {
+    parse_actions_from_manifest(BUNDLED_MANIFEST_JSON)
 }
 
 pub fn parse_actions_from_manifest(json_str: &str) -> Vec<ActionMeta> {
@@ -62,6 +75,8 @@ pub fn parse_actions_from_manifest(json_str: &str) -> Vec<ActionMeta> {
                 id,
                 label: entry.label.unwrap_or(fallback_label),
                 group: entry.group.unwrap_or_else(|| "其他".to_string()),
+                description: entry.description.unwrap_or_default(),
+                tags: entry.tags.unwrap_or_default(),
             }
         })
         .collect()
@@ -88,7 +103,7 @@ impl PetPackState {
         let _ = fs::create_dir_all(&packs_root);
         let mut active_dir = None;
         let mut active_id = None;
-        let mut actions = parse_actions_from_manifest(BUNDLED_MANIFEST_JSON);
+        let mut actions = bundled_actions();
 
         // 恢复上次导入的角色包（重启后不回默认小金）
         if let Ok(raw) = fs::read_to_string(&active_file) {
@@ -165,7 +180,7 @@ impl PetPackState {
             *g = None;
         }
         self.clear_active_file();
-        let default_actions = parse_actions_from_manifest(BUNDLED_MANIFEST_JSON);
+        let default_actions = bundled_actions();
         self.set_actions(default_actions.clone());
         default_actions
     }
