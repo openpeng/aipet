@@ -168,15 +168,25 @@ def package_petpack(
         meta = actions_meta.get(sub.name, {})
         durs = meta.get("durationsMs", [180] * len(frames))
         default_label = sub.name.split("_", 1)[1] if "_" in sub.name else sub.name
-        states[sub.name] = {
+        state: dict = {
             "label": meta.get("label", default_label),
             "group": meta.get("group", "其他"),
             "quickBar": meta.get("quickBar", False),
-            "dir": f"frames/{sub.name}",
-            "frames": frames,
-            "durationsMs": durs[: len(frames)],
-            "loop": True,
         }
+        # 语义字段：AI 靠它决定什么时候播这个动作，缺了就会一律回「待机」
+        if meta.get("description"):
+            state["description"] = meta["description"]
+        if meta.get("tags"):
+            state["tags"] = meta["tags"]
+        state.update(
+            {
+                "dir": f"frames/{sub.name}",
+                "frames": frames,
+                "durationsMs": durs[: len(frames)],
+                "loop": True,
+            }
+        )
+        states[sub.name] = state
 
     manifest = {
         "schemaVersion": "1.0",
