@@ -103,6 +103,14 @@ fn default_chat_model() -> String {
     "deepseek-chat".to_string()
 }
 
+fn default_assistant_url() -> String {
+    "http://127.0.0.1:3456".to_string()
+}
+
+fn default_assistant_web_url() -> String {
+    "http://127.0.0.1:5173".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -156,6 +164,15 @@ pub struct AppSettings {
     /// 模型名
     #[serde(default = "default_chat_model")]
     pub chat_model: String,
+    /// 是否启用关联外部助理（aibotnote）
+    #[serde(default)]
+    pub assistant_enabled: bool,
+    /// 外部助理 API 根地址
+    #[serde(default = "default_assistant_url")]
+    pub assistant_url: String,
+    /// 外部助理看板网页地址
+    #[serde(default = "default_assistant_web_url")]
+    pub assistant_web_url: String,
     pub rules: Vec<NotifyRule>,
     /// 定时提醒列表：前端按 HH:MM 到点触发，走 pet-notify 通知链路
     #[serde(default = "default_reminders")]
@@ -185,6 +202,9 @@ impl Default for AppSettings {
             chat_provider: default_chat_provider(),
             chat_base_url: default_chat_base_url(),
             chat_model: default_chat_model(),
+            assistant_enabled: false,
+            assistant_url: default_assistant_url(),
+            assistant_web_url: default_assistant_web_url(),
             rules: vec![
                 NotifyRule {
                     id: "r1".into(),

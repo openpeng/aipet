@@ -65,6 +65,51 @@ fn step_patrol_window(window: WebviewWindow, dx: i32) -> Result<bool, String> {
     Ok(hit_edge)
 }
 
+/// 将桌宠吸附到当前最靠前的普通应用窗口顶部边缘；若无合适窗口返回 false。
+#[tauri::command]
+fn snap_to_active_window(window: WebviewWindow) -> Result<bool, String> {
+    let Some((left, top, right, bottom)) = window_ctrl::find_target_window_rect() else {
+        return Ok(false);
+    };
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let win_w = size.width as i32;
+    let win_h = size.height as i32;
+
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No monitor found".to_string())?;
+    let mp = monitor.position();
+    let ms = monitor.size();
+
+    let min_x = mp.x;
+    let max_x = (mp.x + ms.width as i32 - win_w).max(min_x);
+    let min_y = mp.y;
+    let max_y = (mp.y + ms.height as i32 - win_h).max(min_y);
+
+    // 水平靠目标窗口右上角内侧；若窗口太窄则居中
+    let raw_x = if right - left > win_w + 48 {
+        right - win_w - 36
+    } else {
+        left + (right - left - win_w) / 2
+    };
+    let next_x = raw_x.clamp(min_x, max_x);
+
+    // 垂直优先蹲在目标窗口标题栏上方；若目标窗口贴顶（如最大化），则贴在窗口底边内侧
+    let above_y = top - win_h + 26;
+    let raw_y = if above_y >= min_y {
+        above_y
+    } else {
+        (bottom - win_h - 8).max(min_y + 8)
+    };
+    let next_y = raw_y.clamp(min_y, max_y);
+
+    window
+        .set_position(PhysicalPosition::new(next_x, next_y))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 fn import_petpack(
     app: tauri::AppHandle,
@@ -162,6 +207,86 @@ fn http_get_text(url: &str) -> Result<String, String> {
         return Err(format!("获取失败: {}", err.trim()));
     }
     String::from_utf8(out.stdout).map_err(|_| "返回内容不是有效的 UTF-8 文本".to_string())
+}
+
+/// 用系统 curl 发 JSON POST（stdin 传递 body，避免命令行引号与编码问题）。
+fn http_post_json(url: &str, body: &str, timeout_sec: u32) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let target = ensure_http_url(url)?;
+    let timeout_str = timeout_sec.clamp(2, 30).to_string();
+    let mut child = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--fail-with-body",
+            "--max-time",
+            &timeout_str,
+            "--proto",
+            "=https,http",
+            "-H",
+            "Content-Type: application/json; charset=utf-8",
+            "--data-binary",
+            "@-",
+            target,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("系统缺少 curl 或无法启动: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("写入请求体失败: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待请求失败: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = if stdout.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!("请求失败: {detail}"));
+    }
+    Ok(stdout)
+}
+
+#[tauri::command]
+async fn assistant_health(base_url: String) -> Result<String, String> {
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("请先填写助理 API 地址".to_string());
+    }
+    let url = format!("{base}/api/health");
+    tauri::async_runtime::spawn_blocking(move || http_get_text(&url))
+        .await
+        .map_err(|e| format!("检查任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn assistant_send_note(base_url: String, content: String) -> Result<String, String> {
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    let text = content.trim().to_string();
+    if base.is_empty() {
+        return Err("请先配置助理 API 地址".to_string());
+    }
+    if text.is_empty() {
+        return Err("内容不能为空".to_string());
+    }
+    let url = format!("{base}/api/records");
+    let body = serde_json::json!({
+        "content": text,
+        "source": "pet_desktop"
+    })
+    .to_string();
+    tauri::async_runtime::spawn_blocking(move || http_post_json(&url, &body, 12))
+        .await
+        .map_err(|e| format!("投递任务异常: {e}"))?
 }
 
 fn download_to_temp(url: &str) -> Result<PathBuf, String> {
@@ -550,6 +675,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_ignore_cursor,
             step_patrol_window,
+            snap_to_active_window,
             import_petpack,
             reset_bundled_petpack,
             get_active_actions,
@@ -577,7 +703,9 @@ pub fn run() {
             memory_mark_recalled,
             chat_with_pet,
             has_chat_key,
-            set_chat_key
+            set_chat_key,
+            assistant_health,
+            assistant_send_note
         ])
         .setup(|app| {
             let data_dir = app

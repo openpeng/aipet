@@ -38,6 +38,35 @@ interface InboxItem {
   read: boolean;
 }
 
+interface TodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+  day: string;
+}
+
+const TODOS_STORAGE_KEY = "xiaojin.todos.v1";
+
+function loadTodos(): TodoItem[] {
+  try {
+    const raw = localStorage.getItem(TODOS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const today = dayKey();
+    // 自动清理昨天以前已经完成的条目，只保留未完成或今日已完成
+    return parsed
+      .filter(
+        (x): x is TodoItem =>
+          Boolean(x && typeof x.id === "string" && typeof x.text === "string") &&
+          (!x.done || x.day === today)
+      )
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
 interface NotifyPayload {
   title?: string;
   body: string;
@@ -297,8 +326,15 @@ export default function App() {
   const [inbox, setInbox] = useState<InboxItem[]>(() => loadInbox());
   const [inboxOpen, setInboxOpen] = useState<boolean>(false);
   const [chatOpen, setChatOpen] = useState<boolean>(false);
+  const [chatMode, setChatMode] = useState<"chat" | "note">("chat");
   const [chatText, setChatText] = useState<string>("");
   const [chatBusy, setChatBusy] = useState<boolean>(false);
+  const [todos, setTodos] = useState<TodoItem[]>(() => loadTodos());
+  const [todoOpen, setTodoOpen] = useState<boolean>(false);
+  const [todoDraft, setTodoDraft] = useState<string>("");
+  const [ambientOn, setAmbientOn] = useState<boolean>(false);
+  const [bouncing, setBouncing] = useState<boolean>(false);
+  const [petHidden, setPetHidden] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -306,8 +342,10 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pomoRef = useRef<HTMLDivElement | null>(null);
   const inboxRef = useRef<HTMLDivElement | null>(null);
+  const todoRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const bounceTimerRef = useRef<number | undefined>(undefined);
 
   const bubble = bubbleQueue[0] ?? null;
   const unread = useMemo(() => inbox.filter((item) => !item.read).length, [inbox]);
@@ -585,7 +623,50 @@ export default function App() {
     [playStateAudio]
   );
 
-  /** 双击输入框发送：成功则说 AI 的话 + 播它选的动作；失败给出可见提示 */
+  /** 投递随手记到外部助理（aibotnote /api/records） */
+  const sendNoteToAssistant = useCallback(
+    async (raw: string) => {
+      const s = settingsRef.current;
+      if (!s?.assistantEnabled || !s.assistantUrl?.trim()) {
+        say("请先在设置里开启外部助理联动～", 3600);
+        return;
+      }
+      try {
+        const resText = await invoke<string>("assistant_send_note", {
+          baseUrl: s.assistantUrl,
+          content: raw,
+        });
+        let detail = "";
+        try {
+          const parsed = JSON.parse(resText) as {
+            calendarEventId?: string | null;
+            tapdQueueId?: string | null;
+            createdFocusId?: string | null;
+            updatedFocusId?: string | null;
+          };
+          const extracted: string[] = [];
+          if (parsed.calendarEventId) extracted.push("日程");
+          if (parsed.tapdQueueId) extracted.push("TAPD草稿");
+          if (parsed.createdFocusId || parsed.updatedFocusId) extracted.push("关注事项");
+          if (extracted.length > 0) {
+            detail = `还顺便提取了${extracted.join("、")}～`;
+          }
+        } catch {
+          // 忽略非 JSON 或无附加字段
+        }
+        playAction("03_开心", 2600);
+        say(detail ? `记好啦，${detail}` : "记好啦，已同步给助理！", 4200);
+      } catch (err) {
+        const msg = String(err);
+        console.warn("assistant_send_note failed:", msg);
+        playAction("04_挨打", 2600);
+        say(`没连上助理：${msg}`, 6000);
+      }
+    },
+    [say, playAction]
+  );
+
+  /** 双击或按钮输入框发送：支持 AI 聊天与随手记投递 */
   const sendChat = useCallback(async () => {
     const value = chatText.trim();
     if (!value || chatBusy) return;
@@ -593,6 +674,20 @@ export default function App() {
     setChatOpen(false);
     setChatText("");
     try {
+      const s = settingsRef.current;
+      const forceNote = chatMode === "note";
+      const prefixNote =
+        Boolean(s?.assistantEnabled) &&
+        (value.startsWith("记：") || value.startsWith("记:") || value.startsWith("# "));
+      if (forceNote || prefixNote) {
+        const cleaned = prefixNote
+          ? value.replace(/^(记：|记:|#\s+)/, "").trim()
+          : value;
+        if (cleaned) {
+          await sendNoteToAssistant(cleaned);
+        }
+        return;
+      }
       const got = await invoke<ChatReply>("chat_with_pet", { text: value });
       const reply = got.reply.trim();
       if (reply) say(reply, 4200);
@@ -606,7 +701,7 @@ export default function App() {
     } finally {
       setChatBusy(false);
     }
-  }, [chatText, chatBusy, say, playAction]);
+  }, [chatText, chatBusy, chatMode, say, playAction, sendNoteToAssistant]);
 
   const pushInbox = useCallback((item: Omit<InboxItem, "id" | "ts" | "read">) => {
     setInbox((prev) =>
@@ -681,6 +776,85 @@ export default function App() {
     setPomoEndsAt(null);
     invoke("set_pomodoro_ends_at", { value: null }).catch(() => {});
   }, []);
+
+  const triggerBounce = useCallback(() => {
+    window.clearTimeout(bounceTimerRef.current);
+    setBouncing(false);
+    window.requestAnimationFrame(() => {
+      setBouncing(true);
+      bounceTimerRef.current = window.setTimeout(() => setBouncing(false), 380);
+    });
+  }, []);
+
+  // 持久化微待办
+  useEffect(() => {
+    try {
+      localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(todos));
+    } catch {
+      // 忽略存储限制
+    }
+  }, [todos]);
+
+  // 番茄钟白噪音（Web Audio 合成柔和雨声/暖风，零外部文件、受静音/隐身控制）
+  useEffect(() => {
+    const shouldPlay =
+      pomoSec !== null && ambientOn && !muted && !petHidden && !isQuietNow(settings);
+    if (!shouldPlay) return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let closed = false;
+    const ctx = new AudioCtx();
+    const bufferSize = ctx.sampleRate * 2;
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    // 粉红/布朗混合噪声，听感接近轻柔雨声
+    let lastOut = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      lastOut = (lastOut + 0.03 * white) / 1.03;
+      data[i] = lastOut * 2.4;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 720;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 1.0);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+
+    return () => {
+      if (closed) return;
+      closed = true;
+      try {
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
+        window.setTimeout(() => {
+          try {
+            src.stop();
+            void ctx.close();
+          } catch {
+            // ignore
+          }
+        }, 280);
+      } catch {
+        try {
+          void ctx.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [pomoSec !== null, ambientOn, muted, petHidden, settings]);
 
   // 番茄钟：每秒刷新一次显示，归零时结算（只结算一次）
   useEffect(() => {
@@ -821,11 +995,13 @@ export default function App() {
 
     listen("pet-hidden", () => {
       hiddenRef.current = true;
+      setPetHidden(true);
     }).then((fn) => unlisteners.push(fn));
 
     // 从隐身/全屏隐藏恢复时，把积压的通知说一句
     listen("pet-restored", () => {
       hiddenRef.current = false;
+      setPetHidden(false);
       const pending = inboxItemsRef.current.filter((item) => !item.read).length;
       if (pending > 0) {
         enqueueBubble({
@@ -1236,6 +1412,7 @@ export default function App() {
           hitRect(menuRef.current) ||
           hitRect(pomoRef.current) ||
           hitRect(inboxRef.current) ||
+          hitRect(todoRef.current) ||
           hitRect(chatRef.current);
 
         const canvas = canvasRef.current;
@@ -1336,7 +1513,11 @@ export default function App() {
     window.clearTimeout(dragTimerRef.current);
     const p = pressRef.current;
     pressRef.current = null;
-    if (!p || p.moved) return;
+    if (!p) return;
+    if (p.moved) {
+      triggerBounce();
+      return;
+    }
 
     lastInteractRef.current = Date.now();
     const now = Date.now();
@@ -1357,7 +1538,8 @@ export default function App() {
       playAction("04_挨打", 2200);
       say("别戳啦…", 2600);
     } else if (streak.count === 2) {
-      if (settingsRef.current?.chatEnabled) {
+      if (settingsRef.current?.chatEnabled || settingsRef.current?.assistantEnabled) {
+        setChatMode(settingsRef.current?.chatEnabled ? "chat" : "note");
         setChatText("");
         setChatOpen(true);
         window.setTimeout(() => chatInputRef.current?.focus(), 0);
@@ -1482,12 +1664,25 @@ export default function App() {
 
       {chatOpen && (
         <div ref={chatRef} className="chat-input-box">
+          {settings?.chatEnabled && settings?.assistantEnabled && (
+            <button
+              type="button"
+              className="chat-mode-btn"
+              title={chatMode === "chat" ? "切换为：记一笔到助理" : "切换为：跟小金聊天"}
+              onClick={() => {
+                setChatMode((m) => (m === "chat" ? "note" : "chat"));
+                window.setTimeout(() => chatInputRef.current?.focus(), 0);
+              }}
+            >
+              {chatMode === "chat" ? "💬" : "📝"}
+            </button>
+          )}
           <input
             ref={chatInputRef}
             className="chat-input"
             value={chatText}
-            maxLength={120}
-            placeholder="跟小金说两句…"
+            maxLength={200}
+            placeholder={chatMode === "note" ? "记一笔到助理…" : "跟小金说两句…"}
             onChange={(e) => setChatText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -1504,24 +1699,36 @@ export default function App() {
             disabled={chatBusy || !chatText.trim()}
             onClick={() => void sendChat()}
           >
-            发送
+            {chatMode === "note" ? "记一笔" : "发送"}
           </button>
         </div>
       )}
 
       {pomoSec !== null && (
-        <div
-          ref={pomoRef}
-          className="pomo-pill"
-          title="点击取消番茄钟"
-          onClick={cancelPomodoro}
-        >
-          🍅 {formatPomo(pomoSec)}
+        <div ref={pomoRef} className="pomo-pill-wrap">
+          <div
+            className="pomo-pill"
+            title="点击取消番茄钟"
+            onClick={cancelPomodoro}
+          >
+            🍅 {formatPomo(pomoSec)}
+          </div>
+          <button
+            type="button"
+            className={ambientOn ? "pomo-sound-btn active" : "pomo-sound-btn"}
+            title={ambientOn ? "关闭专注白噪音" : "开启专注白噪音（轻雨声）"}
+            onClick={(e) => {
+              e.stopPropagation();
+              setAmbientOn((v) => !v);
+            }}
+          >
+            {ambientOn ? "🎧" : "🔈"}
+          </button>
         </div>
       )}
 
       <div
-        className="pet-stage"
+        className={bouncing ? "pet-stage bouncing" : "pet-stage"}
         style={{ width: petPx, height: petPx }}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
@@ -1529,6 +1736,11 @@ export default function App() {
         onPointerLeave={handleStagePointerLeave}
       >
         <canvas ref={canvasRef} className="pet-canvas" width={340} height={340} />
+        {pomoSec !== null && (
+          <div className="stage-prop" title="专注伴灯">
+            🕯️
+          </div>
+        )}
       </div>
 
       {menuOpen && groupNames.length > 0 && (
@@ -1628,6 +1840,88 @@ export default function App() {
         </div>
       )}
 
+      {todoOpen && (
+        <div ref={todoRef} className="inbox-popover todo-popover">
+          <div className="inbox-head">
+            <span>今日微待办 ({todos.filter((t) => !t.done).length})</span>
+            {todos.some((t) => t.done) && (
+              <button
+                onClick={() => setTodos((prev) => prev.filter((t) => !t.done))}
+              >
+                清已完成
+              </button>
+            )}
+          </div>
+          <div className="todo-add-row">
+            <input
+              className="todo-input"
+              value={todoDraft}
+              maxLength={60}
+              placeholder="加一件今日小事，回车…"
+              onChange={(e) => setTodoDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const text = todoDraft.trim();
+                  if (!text) return;
+                  setTodos((prev) => [
+                    {
+                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      text,
+                      done: false,
+                      day: dayKey(),
+                    },
+                    ...prev.slice(0, 7),
+                  ]);
+                  setTodoDraft("");
+                }
+                e.stopPropagation();
+              }}
+            />
+          </div>
+          {todos.length === 0 ? (
+            <div className="inbox-empty">写 1~3 件小事，勾掉时小金会为你开心～</div>
+          ) : (
+            <div className="inbox-list">
+              {todos.map((item) => (
+                <div
+                  key={item.id}
+                  className={item.done ? "inbox-item todo-row done" : "inbox-item todo-row"}
+                >
+                  <label className="todo-check-label">
+                    <input
+                      type="checkbox"
+                      checked={item.done}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setTodos((prev) =>
+                          prev.map((t) => (t.id === item.id ? { ...t, done: checked } : t))
+                        );
+                        if (checked) {
+                          persistStats((s) => {
+                            s.mood = clamp(s.mood + 3, 0, 100);
+                          });
+                          playAction("03_开心", 2400);
+                          say("太棒了，搞定一件！", 2600);
+                        }
+                      }}
+                    />
+                    <span className="todo-text">{item.text}</span>
+                  </label>
+                  <button
+                    className="todo-del-btn"
+                    title="删除"
+                    onClick={() => setTodos((prev) => prev.filter((t) => t.id !== item.id))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div ref={quickBarRef} className="quick-bar">
         {pinnedActions.map((item) => (
           <button
@@ -1653,10 +1947,56 @@ export default function App() {
         </button>
         <button
           className={pomoSec !== null ? "active" : ""}
+          title={pomoSec !== null ? "取消番茄钟" : "开启 25 分钟番茄钟"}
           onClick={() => (pomoEndsAt ? cancelPomodoro() : startPomodoro())}
         >
           🍅
         </button>
+        <button
+          className={todoOpen ? "active" : ""}
+          title="今日微待办"
+          onClick={() => {
+            setTodoOpen((o) => !o);
+            setInboxOpen(false);
+            setMenuOpen(false);
+          }}
+        >
+          ✅
+        </button>
+        <button
+          title="贴到当前活动窗口顶部"
+          onClick={() => {
+            invoke<boolean>("snap_to_active_window")
+              .then((ok) => {
+                if (ok) {
+                  triggerBounce();
+                  playAction("03_开心", 1800);
+                  say("蹲好啦～", 1800);
+                } else {
+                  say("当前没有可贴靠的窗口～", 2000);
+                }
+              })
+              .catch(() => {});
+          }}
+        >
+          🧲
+        </button>
+        {settings?.assistantEnabled && (
+          <button
+            className={chatOpen && chatMode === "note" ? "active" : ""}
+            title="记一笔到外部助理（aibotnote）"
+            onClick={() => {
+              setChatMode("note");
+              setChatText("");
+              setChatOpen(true);
+              setMenuOpen(false);
+              setInboxOpen(false);
+              window.setTimeout(() => chatInputRef.current?.focus(), 0);
+            }}
+          >
+            📝
+          </button>
+        )}
         <button
           title={muted ? "取消静音" : "静音"}
           onClick={() => {

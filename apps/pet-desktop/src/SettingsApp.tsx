@@ -55,6 +55,7 @@ export default function SettingsApp() {
   const [chatKeyDraft, setChatKeyDraft] = useState("");
   const [editingMemId, setEditingMemId] = useState<string | null>(null);
   const [editingMemText, setEditingMemText] = useState("");
+  const [assistantStatus, setAssistantStatus] = useState<string>("");
 
   const refreshPacks = () => {
     invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
@@ -747,6 +748,73 @@ export default function SettingsApp() {
         <div className="webhook-box">
           <code>超时或断网自动说固定台词</code>
           <span className="row-desc">单次最多两句、约 3 秒内；小金只表达情绪，不当通用助手</span>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>关联外部助理（aibotnote）</h2>
+        <div className="setting-row">
+          <div>
+            <div className="row-label">启用助理联动</div>
+            <div className="row-desc">开启后可从桌面快捷栏「📝」直接记一笔同步给助理</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.assistantEnabled}
+            onChange={(e) => persist({ ...settings, assistantEnabled: e.target.checked })}
+          />
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-label">助理 API 地址</div>
+            <div className="row-desc">{assistantStatus || "默认 http://127.0.0.1:3456"}</div>
+          </div>
+          <div className="scale-controls">
+            <input
+              className="input"
+              value={settings.assistantUrl}
+              onChange={(e) => persist({ ...settings, assistantUrl: e.target.value })}
+              placeholder="http://127.0.0.1:3456"
+              style={{ width: 175 }}
+            />
+            <button
+              className="btn"
+              onClick={async () => {
+                setAssistantStatus("正在测试连接…");
+                try {
+                  await invoke<string>("assistant_health", { baseUrl: settings.assistantUrl });
+                  setAssistantStatus("已连接（服务正常）");
+                  setToast("助理连接正常");
+                  setTimeout(() => setToast(""), 2400);
+                } catch (err) {
+                  setAssistantStatus(`连接失败：${String(err)}`);
+                }
+              }}
+            >
+              测试连接
+            </button>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-label">助理看板地址</div>
+            <div className="row-desc">点击可直接在浏览器打开本地看板与日历</div>
+          </div>
+          <div className="scale-controls">
+            <input
+              className="input"
+              value={settings.assistantWebUrl}
+              onChange={(e) => persist({ ...settings, assistantWebUrl: e.target.value })}
+              placeholder="http://127.0.0.1:5173"
+              style={{ width: 175 }}
+            />
+            <button
+              className="btn"
+              onClick={() => invoke("open_external", { url: settings.assistantWebUrl }).catch(() => {})}
+            >
+              打开看板
+            </button>
+          </div>
         </div>
       </section>
           </>

@@ -262,6 +262,82 @@ pub fn is_foreground_fullscreen() -> bool {
     false
 }
 
+/// 寻找最靠前的可见普通应用窗口矩形 (left, top, right, bottom)，跳过桌宠自身、桌面与任务栏。
+#[cfg(target_os = "windows")]
+pub fn find_target_window_rect() -> Option<(i32, i32, i32, i32)> {
+    use windows::{
+        core::BOOL,
+        Win32::{
+            Foundation::{HWND, LPARAM, RECT},
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+            },
+        },
+    };
+
+    struct Ctx {
+        self_pid: u32,
+        found: Option<(i32, i32, i32, i32)>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Ctx);
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == ctx.self_pid {
+            return BOOL(1);
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        let mut cls_buf = [0u16; 128];
+        let clen = GetClassNameW(hwnd, &mut cls_buf);
+        if clen > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..clen as usize]);
+            if matches!(
+                cls.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+            ) {
+                return BOOL(1);
+            }
+        }
+        let mut title_buf = [0u16; 64];
+        if GetWindowTextW(hwnd, &mut title_buf) == 0 {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w < 240 || h < 160 {
+            return BOOL(1);
+        }
+        ctx.found = Some((rect.left, rect.top, rect.right, rect.bottom));
+        BOOL(0)
+    }
+
+    let mut ctx = Ctx {
+        self_pid: std::process::id(),
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_target_window_rect() -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
