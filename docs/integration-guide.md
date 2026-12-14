@@ -255,7 +255,16 @@ python scripts/build_pet_pack.py export-fish --imgs my_imgs --fish-imgs F:\mycod
 - **热切换**：直接将 `.petpack` 文件拖放到桌面小金身上，客户端会自动解压至本地数据目录并切换形象。
 - **还原默认**：右键系统托盘选择 **「恢复默认小金」**。
 
-### 4. 皮肤库与皮肤市场
+### 4. 打包前自检（新增动作必跑）
+
+```powershell
+python scripts/build_pet_pack.py check --imgs my_imgs
+python scripts/build_pet_pack.py check --pack dist/my-pet.petpack
+```
+
+会逐个动作报告：帧数、`description`、`tags`、`durationsMs` 是否对得上。缺语义的动作 AI 只能按 id 猜，表现就是「不管说什么都回待机」，所以 `check` 不通过就别打包。
+
+### 5. 皮肤库与皮肤市场
 
 - **皮肤库**：设置窗「皮肤库」列出内置包与全部已导入包，可直接切换或删除；切换后桌面立即生效，重启后保留。
 - **皮肤市场**：填入一个 JSON 目录地址后刷新，即可看到可选皮肤并一键安装。目录格式：

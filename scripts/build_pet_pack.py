@@ -246,6 +246,70 @@ def render_prompts(style_lock: str | None = None, forbidden: str | None = None) 
         print()
 
 
+def check_pack_source(imgs_dir: Path | None = None, pack: Path | None = None) -> int:
+    """Check frames and manifest metadata before shipping a pack.
+
+    AI 调用动作靠 manifest 的 description/tags，缺了就会一律回「待机」，
+    所以这里把「帧不全」和「没写语义」都当成需要处理的问题。
+    """
+    prompts_file = Path(__file__).with_name("action_prompts.json")
+    meta_map: dict[str, dict] = {}
+    if prompts_file.exists():
+        cfg = json.loads(prompts_file.read_text(encoding="utf-8"))
+        meta_map = cfg.get("actions", {})
+
+    entries: list[tuple[str, dict, int, int]] = []  # id, state, frames, durations
+    if imgs_dir:
+        for sub in sorted(p for p in imgs_dir.iterdir() if p.is_dir()):
+            frames = sorted(sub.glob("frame_*.webp"))
+            meta = meta_map.get(sub.name, {})
+            state = {
+                "label": meta.get("label", ""),
+                "description": meta.get("description", ""),
+                "tags": meta.get("tags", []),
+            }
+            entries.append((sub.name, state, len(frames), len(meta.get("durationsMs", []))))
+    elif pack:
+        with zipfile.ZipFile(pack) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            names = zf.namelist()
+        for sid, st in manifest.get("states", {}).items():
+            frames = [n for n in names if n.startswith(f"frames/{sid}/") and n.endswith(".webp")]
+            entries.append((sid, st, len(frames), len(st.get("durationsMs", []))))
+    else:
+        print("需要 --imgs 或 --pack")
+        return 2
+
+    problems = 0
+    print(f"{'动作':<18}{'帧':>4}  {'说明':<6}{'标签':<6}状态")
+    for sid, st, frames, durs in entries:
+        issues = []
+        if frames == 0:
+            issues.append("没有帧")
+        if not str(st.get("label", "")).strip():
+            issues.append("缺少 label")
+        if not str(st.get("description", "")).strip():
+            issues.append("缺少 description（AI 只能按 id 猜）")
+        if not st.get("tags"):
+            issues.append("缺少 tags")
+        if durs and frames and durs < frames:
+            issues.append(f"durationsMs 只有 {durs} 项，少于 {frames} 帧")
+        problems += len(issues)
+        status = "OK" if not issues else "；".join(issues)
+        print(
+            f"{sid:<18}{frames:>4}  "
+            f"{'有' if st.get('description') else '无':<6}"
+            f"{'有' if st.get('tags') else '无':<6}{status}"
+        )
+
+    print()
+    if problems:
+        print(f"发现 {problems} 个问题：修完再打包，否则 AI 调用会不准。")
+    else:
+        print(f"{len(entries)} 个动作全部通过。")
+    return 1 if problems else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sprite-sheet workflow CLI.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -273,6 +337,11 @@ def main() -> None:
     p_prompts.add_argument("--style", default=None)
     p_prompts.add_argument("--forbidden", default=None)
 
+    p_check = sub.add_parser("check", help="Validate frames and AI-facing metadata (description/tags).")
+    source = p_check.add_mutually_exclusive_group(required=True)
+    source.add_argument("--imgs", type=Path, help="imgs/ 目录（每帧在 actions 子目录下）")
+    source.add_argument("--pack", type=Path, help="已有的 .petpack 文件")
+
     args = parser.parse_args()
     if args.cmd == "slice":
         files = process_sheet(args.src, args.out, args.rows, args.cols, canvas_size=args.size, flood_bg=args.flood_bg)
@@ -285,6 +354,8 @@ def main() -> None:
         print(f"Exported {n} files to {args.fish_imgs}")
     elif args.cmd == "prompts":
         render_prompts(args.style, args.forbidden)
+    elif args.cmd == "check":
+        raise SystemExit(check_pack_source(imgs_dir=args.imgs, pack=args.pack))
 
 
 if __name__ == "__main__":
