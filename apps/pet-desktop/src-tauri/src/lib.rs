@@ -334,6 +334,12 @@ fn open_external(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 点击消息时切到对应来源软件（Windows：枚举窗口置顶 + AUMID 兜底；macOS：open -a）。
+#[tauri::command]
+fn focus_app(source: Option<String>, app_id: Option<String>) -> Result<bool, String> {
+    window_ctrl::focus_app(source.as_deref(), app_id.as_deref())
+}
+
 #[tauri::command]
 fn toggle_pet_visible(app: tauri::AppHandle) -> bool {
     toggle_visible(&app)
@@ -372,6 +378,15 @@ fn memory_list(state: State<'_, Arc<MemoryState>>) -> Vec<MemoryItem> {
 #[tauri::command]
 fn memory_delete(state: State<'_, Arc<MemoryState>>, id: String) -> bool {
     state.delete(&id)
+}
+
+#[tauri::command]
+fn memory_update(
+    state: State<'_, Arc<MemoryState>>,
+    id: String,
+    text: String,
+) -> Option<MemoryItem> {
+    state.update_text(&id, &text)
 }
 
 #[tauri::command]
@@ -414,7 +429,16 @@ fn chat_with_pet(
         .take(2)
         .map(|m| m.text)
         .collect();
-    crate::agent::chat(&text, &LlmConfig::from_settings(&cfg), &agent, &allowed, &memories)
+    let persona = pack.get_active_persona();
+    crate::agent::chat(
+        &text,
+        &LlmConfig::from_settings(&cfg),
+        &agent,
+        &persona.speaker,
+        persona.persona.as_deref(),
+        &allowed,
+        &memories,
+    )
 }
 
 #[tauri::command]
@@ -542,10 +566,12 @@ pub fn run() {
             open_settings_window,
             open_windows_notification_settings,
             open_external,
+            focus_app,
             toggle_pet_visible,
             set_pomodoro_ends_at,
             memory_add,
             memory_list,
+            memory_update,
             memory_delete,
             memory_clear,
             memory_mark_recalled,
@@ -605,7 +631,22 @@ pub fn run() {
 
                 let restored = match (init_cfg.window_x, init_cfg.window_y) {
                     (Some(x), Some(y)) if position_is_reachable(app.handle(), x, y) => {
-                        let _ = win.set_position(PhysicalPosition::new(x, y));
+                        // position_is_reachable 只校验左上角：改过缩放或分辨率后，
+                        // 旧位置可能让窗口整体超出屏幕下/右缘（角色下半身被切掉）。
+                        // 恢复时把整个窗口钳制进当前显示器，右/下各留 36/64 边距。
+                        if let (Ok(Some(mon)), Ok(ws)) = (win.current_monitor(), win.outer_size()) {
+                            let mp = mon.position();
+                            let ms = mon.size();
+                            let min_x = mp.x;
+                            let min_y = mp.y;
+                            let max_x = mp.x + ms.width as i32 - ws.width as i32 - 36;
+                            let max_y = mp.y + ms.height as i32 - ws.height as i32 - 64;
+                            let cx = x.clamp(min_x.min(max_x), min_x.max(max_x));
+                            let cy = y.clamp(min_y.min(max_y), min_y.max(max_y));
+                            let _ = win.set_position(PhysicalPosition::new(cx, cy));
+                        } else {
+                            let _ = win.set_position(PhysicalPosition::new(x, y));
+                        }
                         true
                     }
                     _ => false,

@@ -23,6 +23,8 @@ interface MemoryItem {
   text: string;
   ts: number;
   weight: number;
+  tier?: string;
+  corrected?: boolean;
 }
 
 const TABS = [
@@ -48,6 +50,8 @@ export default function SettingsApp() {
   const [activeTab, setActiveTab] = useState<TabId>("appearance");
   const [hasChatKey, setHasChatKey] = useState(false);
   const [chatKeyDraft, setChatKeyDraft] = useState("");
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState("");
 
   const refreshPacks = () => {
     invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
@@ -130,7 +134,26 @@ export default function SettingsApp() {
 
   const deleteMemory = async (id: string) => {
     await invoke("memory_delete", { id }).catch(() => {});
+    if (editingMemId === id) {
+      setEditingMemId(null);
+      setEditingMemText("");
+    }
     refreshMemories();
+  };
+
+  const startEditMemory = (m: MemoryItem) => {
+    setEditingMemId(m.id);
+    setEditingMemText(m.text);
+  };
+
+  const saveEditMemory = async (id: string) => {
+    const trimmed = editingMemText.trim();
+    if (!trimmed) return;
+    await invoke("memory_update", { id, text: trimmed }).catch(() => {});
+    setEditingMemId(null);
+    setEditingMemText("");
+    refreshMemories();
+    flash("记住了，已纠正这条记忆");
   };
 
   const clearMemories = async () => {
@@ -541,19 +564,61 @@ export default function SettingsApp() {
         </div>
         <div className="memory-list">
           {memories.length === 0 && <div className="row-desc">还没有记忆，先用几天它就会记住一些事。</div>}
-          {memories.map((m) => (
-            <div key={m.id} className="memory-item">
-              <div>
-                <div className="row-title">{m.text}</div>
-                <div className="row-desc">
-                  {m.kind} · 权重 {m.weight} · {new Date(m.ts).toLocaleDateString()}
-                </div>
+          {memories.map((m) => {
+            const editing = editingMemId === m.id;
+            const tierLabel =
+              m.tier === "milestone"
+                ? " · 里程碑"
+                : m.tier === "summary"
+                  ? " · 摘要"
+                  : "";
+            return (
+              <div key={m.id} className="memory-item">
+                {editing ? (
+                  <div className="memory-edit-row">
+                    <input
+                      className="input"
+                      value={editingMemText}
+                      maxLength={120}
+                      onChange={(e) => setEditingMemText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") saveEditMemory(m.id);
+                        if (e.key === "Escape") setEditingMemId(null);
+                      }}
+                      autoFocus
+                    />
+                    <button className="btn primary" onClick={() => saveEditMemory(m.id)}>
+                      记住
+                    </button>
+                    <button className="btn" onClick={() => setEditingMemId(null)}>
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <div className="row-title">
+                        {m.text}
+                        {m.corrected && <span className="memory-tag">已纠正</span>}
+                      </div>
+                      <div className="row-desc">
+                        {m.kind} · 权重 {m.weight}
+                        {tierLabel} · {new Date(m.ts).toLocaleDateString()}
+                      </div>
+                    </div>
+                    <div className="memory-actions">
+                      <button className="btn" onClick={() => startEditMemory(m)}>
+                        纠正
+                      </button>
+                      <button className="btn danger" onClick={() => deleteMemory(m.id)}>
+                        忘掉
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
-              <button className="btn danger" onClick={() => deleteMemory(m.id)}>
-                忘掉
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
         <div className="webhook-box">
           <code>Ctrl + Shift + H</code>

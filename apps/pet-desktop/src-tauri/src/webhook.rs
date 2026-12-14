@@ -32,6 +32,9 @@ pub struct NotifyPayload {
     /// 来源标识（App 名 / 服务名），用于按来源匹配规则与气泡落款
     #[serde(default)]
     pub source: Option<String>,
+    /// 可选：Windows AppUserModelId（系统通知自带），用于兜底唤起对应软件
+    #[serde(default)]
+    pub app_id: Option<String>,
     /// 气泡内的快捷按钮（打开链接）
     #[serde(default)]
     pub actions: Option<Vec<NotifyAction>>,

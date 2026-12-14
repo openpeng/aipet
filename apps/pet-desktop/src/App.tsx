@@ -22,6 +22,7 @@ interface BubbleMsg {
   body: string;
   ttlMs?: number;
   source?: string;
+  appId?: string;
   actions?: BubbleAction[];
   kind: "notify" | "chat";
 }
@@ -31,6 +32,7 @@ interface InboxItem {
   title: string;
   body: string;
   source?: string;
+  appId?: string;
   ts: number;
   actions?: BubbleAction[];
   read: boolean;
@@ -42,6 +44,7 @@ interface NotifyPayload {
   action?: string;
   durationMs?: number;
   source?: string;
+  appId?: string | null;
   actions?: BubbleAction[] | null;
 }
 
@@ -53,7 +56,56 @@ interface ChatReply {
 const WEBHOOK_BASE = "http://127.0.0.1:19820";
 const INBOX_KEY = "xiaojin.inbox.v1";
 const STATS_KEY = "xiaojin.stats.v2";
+const USAGE_KEY = "xiaojin.actionUsage.v1";
 const INBOX_LIMIT = 80;
+const ACTION_PAGE_SIZE = 8;
+
+function loadActionUsage(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(USAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        out[k] = Math.floor(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function pickContextualAction(
+  items: ReturnType<typeof extractActionItems>,
+  stats: PetStats
+): ReturnType<typeof extractActionItems>[number] | undefined {
+  if (items.length === 0) return undefined;
+  const now = new Date();
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const findByTags = (tags: string[]) =>
+    items.find((it) =>
+      it.tags?.some((t) => tags.includes(t.toLowerCase()))
+    );
+
+  // 深夜或精力偏低 → 优先推荐休息/睡觉
+  if (now.getHours() >= 23 || now.getHours() < 6 || stats.energy < 35) {
+    const sleepy = findByTags(["sleepy", "night", "sleep"]);
+    if (sleepy) return sleepy;
+  }
+  // 饭点（11:30~13:30 / 17:30~19:30）→ 推荐干饭
+  if ((minutes >= 690 && minutes <= 810) || (minutes >= 1050 && minutes <= 1170)) {
+    const eat = findByTags(["hungry", "eat", "snack"]);
+    if (eat) return eat;
+  }
+  // 心情偏低 → 推荐安慰/开心
+  if (stats.mood < 40) {
+    const comfort = findByTags(["comfort", "happy", "care"]);
+    if (comfort) return comfort;
+  }
+  return undefined;
+}
 
 interface MemoryItem {
   id: string;
@@ -200,6 +252,8 @@ export default function App() {
   const [pomoTick, setPomoTick] = useState<number>(0);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [activeGroup, setActiveGroup] = useState<string>("");
+  const [menuPage, setMenuPage] = useState<number>(0);
+  const [actionUsage, setActionUsage] = useState<Record<string, number>>(() => loadActionUsage());
   const [bubbleQueue, setBubbleQueue] = useState<BubbleMsg[]>([
     {
       id: 0,
@@ -236,9 +290,40 @@ export default function App() {
   const actionItems = useMemo(() => extractActionItems(manifest), [manifest]);
   const groupedActions = useMemo(() => groupActionItems(actionItems), [actionItems]);
   const groupNames = useMemo(() => Object.keys(groupedActions), [groupedActions]);
-  const pinnedActions = useMemo(
-    () => actionItems.filter((a) => a.quickBar).slice(0, 3),
-    [actionItems]
+
+  // 注意：statsRef 必须先于 pinnedActions 声明（后者每次渲染都会读它，
+  // 声明在后会触发 TDZ ReferenceError，导致整个 React 树崩溃、桌面全空白）
+  const statsRef = useRef<PetStats>(loadStats());
+
+  const pinnedActions = useMemo(() => {
+    const picked: typeof actionItems = [];
+    const seen = new Set<string>();
+    const add = (item: (typeof actionItems)[number] | undefined) => {
+      if (!item || seen.has(item.id) || picked.length >= 3) return;
+      seen.add(item.id);
+      picked.push(item);
+    };
+
+    // 1. 当前状态/时段推荐动作（动态）
+    add(pickContextualAction(actionItems, statsRef.current));
+
+    // 2. 用户最常用动作（按点击次数降序）
+    const byFreq = [...actionItems]
+      .filter((a) => (actionUsage[a.id] ?? 0) > 0)
+      .sort((a, b) => (actionUsage[b.id] ?? 0) - (actionUsage[a.id] ?? 0));
+    for (const item of byFreq) add(item);
+
+    // 3. 回退到 manifest 声明的 quickBar，再补齐其余动作
+    for (const item of actionItems.filter((a) => a.quickBar)) add(item);
+    for (const item of actionItems) add(item);
+    return picked;
+  }, [actionItems, actionUsage, currentAction]);
+
+  const activeGroupItems = groupedActions[activeGroup] ?? [];
+  const totalMenuPages = Math.max(1, Math.ceil(activeGroupItems.length / ACTION_PAGE_SIZE));
+  const pagedGroupItems = useMemo(
+    () => activeGroupItems.slice(menuPage * ACTION_PAGE_SIZE, (menuPage + 1) * ACTION_PAGE_SIZE),
+    [activeGroupItems, menuPage]
   );
 
   useEffect(() => {
@@ -246,6 +331,10 @@ export default function App() {
       setActiveGroup(groupNames[0]);
     }
   }, [groupNames, groupedActions, activeGroup]);
+
+  useEffect(() => {
+    setMenuPage(0);
+  }, [activeGroup, menuOpen]);
 
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const ignoreCursorRef = useRef<boolean>(false);
@@ -270,7 +359,6 @@ export default function App() {
   const patrolRef = useRef<boolean>(false);
   const draggingRef = useRef<boolean>(false);
   const inboxItemsRef = useRef<InboxItem[]>([]);
-  const statsRef = useRef<PetStats>(loadStats());
   const alphaMaskRef = useRef<Map<string, Uint8Array>>(new Map());
   const frameUrlRef = useRef<string>("");
   const mirrorRef = useRef<boolean>(false);
@@ -450,6 +538,15 @@ export default function App() {
       setPatrolEnabled(walking);
       setCurrentAction(id);
       playStateAudio(id);
+      setActionUsage((prev) => {
+        const next = { ...prev, [id]: (prev[id] ?? 0) + 1 };
+        try {
+          localStorage.setItem(USAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
       setMenuOpen(false);
       setInboxOpen(false);
     },
@@ -499,7 +596,7 @@ export default function App() {
       durationMs: number,
       title: string,
       body: string,
-      extra?: { actions?: BubbleAction[]; source?: string }
+      extra?: { actions?: BubbleAction[]; source?: string; appId?: string }
     ) => {
       if (!mutedRef.current) playChime();
       lastInteractRef.current = Date.now();
@@ -510,6 +607,7 @@ export default function App() {
         kind: "notify",
         actions: extra?.actions,
         source: extra?.source,
+        appId: extra?.appId,
       });
       playAction(action, durationMs);
     },
@@ -597,10 +695,12 @@ export default function App() {
           }
         });
       }
+      const appId = payload.appId ?? undefined;
       pushInbox({
         title: payload.title ?? "桌面提醒",
         body: payload.body,
         source: payload.source,
+        appId,
         actions: payload.actions ?? undefined,
       });
       if (quiet || hiddenRef.current) return;
@@ -609,7 +709,7 @@ export default function App() {
         payload.durationMs ?? 6000,
         payload.title ?? "桌面提醒",
         payload.body,
-        { actions: payload.actions ?? undefined, source: payload.source }
+        { actions: payload.actions ?? undefined, source: payload.source, appId }
       );
     },
     [pushInbox, triggerTemporaryAction, persistStats, recordMemory]
@@ -1213,26 +1313,61 @@ export default function App() {
     invoke("open_external", { url }).catch(() => {});
   };
 
+  const focusSourceApp = (source?: string, appId?: string) => {
+    if (!source && !appId) return;
+    invoke<boolean>("focus_app", { source: source ?? null, appId: appId ?? null }).catch(() => {});
+  };
+
+  const jumpToNotificationTarget = (target: {
+    actions?: BubbleAction[];
+    source?: string;
+    appId?: string;
+  }) => {
+    const link = target.actions?.find((a) => a.url);
+    if (link?.url) {
+      openExternal(link.url);
+      return;
+    }
+    if (target.source || target.appId) {
+      focusSourceApp(target.source, target.appId);
+    }
+  };
+
   const markAllRead = () => {
     setInbox((prev) => prev.map((item) => (item.read ? item : { ...item, read: true })));
   };
 
   const openInboxItem = (item: InboxItem) => {
     setInbox((prev) => prev.map((it) => (it.id === item.id ? { ...it, read: true } : it)));
-    const target = item.actions?.find((a) => a.url);
-    if (target?.url) openExternal(target.url);
+    jumpToNotificationTarget(item);
   };
 
   const petPx = Math.round(340 * scale);
   const quiet = isQuietNow(settings);
+  const bubbleCanJump = Boolean(
+    bubble &&
+      bubble.kind === "notify" &&
+      (bubble.actions?.some((a) => a.url) || bubble.source || bubble.appId)
+  );
 
   return (
     <div className="pet-root">
       {bubble && (
-        <div ref={bubbleRef} className="bubble">
+        <div
+          ref={bubbleRef}
+          className={bubbleCanJump ? "bubble clickable" : "bubble"}
+          onClick={() => {
+            if (!bubbleCanJump) return;
+            jumpToNotificationTarget(bubble);
+            setBubbleQueue((q) => q.slice(1));
+          }}
+        >
           <button
             className="bubble-close"
-            onClick={() => setBubbleQueue((q) => q.slice(1))}
+            onClick={(e) => {
+              e.stopPropagation();
+              setBubbleQueue((q) => q.slice(1));
+            }}
           >
             ×
           </button>
@@ -1244,7 +1379,8 @@ export default function App() {
                 <button
                   key={`${act.label}-${idx}`}
                   className="bubble-action"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     openExternal(act.url);
                     setBubbleQueue((q) => q.slice(1));
                   }}
@@ -1252,6 +1388,11 @@ export default function App() {
                   {act.label}
                 </button>
               ))}
+            </div>
+          )}
+          {bubbleCanJump && !(bubble.actions && bubble.actions.length > 0) && (
+            <div className="bubble-jump-hint">
+              {bubble.source ? `点击切到 ${bubble.source}` : "点击打开来源应用"}
             </div>
           )}
           {bubbleQueue.length > 1 && (
@@ -1326,16 +1467,39 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="popover-items">
-            {(groupedActions[activeGroup] ?? []).map((item) => (
-              <button
-                key={item.id}
-                className={currentAction === item.id ? "item-btn active" : "item-btn"}
-                onClick={() => selectAction(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="popover-items-col">
+            <div className="popover-items">
+              {pagedGroupItems.map((item) => (
+                <button
+                  key={item.id}
+                  className={currentAction === item.id ? "item-btn active" : "item-btn"}
+                  onClick={() => selectAction(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {totalMenuPages > 1 && (
+              <div className="popover-pager">
+                <button
+                  type="button"
+                  disabled={menuPage <= 0}
+                  onClick={() => setMenuPage((p) => Math.max(0, p - 1))}
+                >
+                  ‹
+                </button>
+                <span>
+                  {menuPage + 1}/{totalMenuPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={menuPage >= totalMenuPages - 1}
+                  onClick={() => setMenuPage((p) => Math.min(totalMenuPages - 1, p + 1))}
+                >
+                  ›
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1370,7 +1534,13 @@ export default function App() {
                 <span className="inbox-meta">
                   {formatClock(item.ts)}
                   {item.source ? ` · ${item.source}` : ""}
-                  {item.actions?.some((a) => a.url) ? " · 点击打开" : ""}
+                  {item.actions?.some((a) => a.url)
+                    ? " · 点击打开"
+                    : item.source || item.appId
+                      ? item.source
+                        ? ` · 点击切到 ${item.source}`
+                        : " · 点击打开应用"
+                      : ""}
                 </span>
               </button>
             ))}

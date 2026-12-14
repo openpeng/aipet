@@ -73,6 +73,23 @@ body,
   color: #181b22;
 }
 
+.bubble.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.bubble.clickable:hover {
+  border-color: rgba(246, 185, 92, 0.85);
+  background: rgba(30, 35, 46, 0.97);
+}
+
+.bubble-jump-hint {
+  margin-top: 5px;
+  font-size: 10px;
+  color: #f6b95c;
+  opacity: 0.85;
+}
+
 .bubble-more {
   margin-top: 6px;
   font-size: 10px;
@@ -456,11 +473,43 @@ body,
   min-width: 68px;
 }
 
+.popover-items-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .popover-items {
   display: grid;
   grid-template-columns: repeat(2, minmax(56px, auto));
   gap: 4px;
   align-content: start;
+}
+
+.popover-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10px;
+  color: #a9b4c7;
+}
+
+.popover-pager button {
+  background: rgba(255, 255, 255, 0.07);
+  border: none;
+  color: #e6eaf2;
+  border-radius: 5px;
+  padding: 1px 6px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.popover-pager button:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .group-btn,
@@ -640,6 +689,33 @@ body,
 .memory-item .row-title {
   font-size: 12px;
   font-weight: 500;
+}
+
+.memory-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.memory-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.memory-edit-row .input {
+  flex: 1;
+}
+
+.memory-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  font-size: 10px;
+  border-radius: 4px;
+  background: rgba(246, 185, 92, 0.16);
+  color: #f6b95c;
 }
 
 /* Skin library & market */

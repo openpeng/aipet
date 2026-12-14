@@ -47,9 +47,67 @@ struct RawStateEntry {
 struct RawManifest {
     id: Option<String>,
     name: Option<String>,
+    speaker: Option<String>,
+    persona: Option<String>,
     author: Option<String>,
     cover: Option<String>,
     states: Option<BTreeMap<String, RawStateEntry>>,
+}
+
+/// 当前角色包的 AI 称呼与可选性格设定
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackPersona {
+    pub speaker: String,
+    pub persona: Option<String>,
+}
+
+fn strip_paren_suffix(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for c in raw.chars() {
+        match c {
+            '（' | '(' => depth += 1,
+            '）' | ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        raw.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn parse_persona_from_manifest(json_str: &str) -> PackPersona {
+    let Ok(parsed) = serde_json::from_str::<RawManifest>(json_str) else {
+        return PackPersona {
+            speaker: "小金".to_string(),
+            persona: None,
+        };
+    };
+    let speaker = parsed
+        .speaker
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            parsed
+                .name
+                .as_deref()
+                .map(strip_paren_suffix)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "小金".to_string());
+    let persona = parsed
+        .persona
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    PackPersona { speaker, persona }
 }
 
 /// 内置角色包的动作（含 description/tags），供 AI 提示与测试复用。
@@ -166,6 +224,16 @@ impl PetPackState {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    /// 读取当前生效角色包的说话主体名与可选性格说明，供 AI 聊天动态注入。
+    pub fn get_active_persona(&self) -> PackPersona {
+        if let Some(dir) = self.get_active_dir() {
+            if let Ok(text) = fs::read_to_string(dir.join("manifest.json")) {
+                return parse_persona_from_manifest(&text);
+            }
+        }
+        parse_persona_from_manifest(BUNDLED_MANIFEST_JSON)
     }
 
     pub fn set_actions(&self, actions: Vec<ActionMeta>) {

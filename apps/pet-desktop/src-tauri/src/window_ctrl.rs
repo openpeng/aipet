@@ -9,6 +9,204 @@ pub fn apply_pet_scale(win: &WebviewWindow, scale: f64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 常见中英文桌面软件别名，让「微信」「飞书」等通知来源能精准匹配进程名/窗口标题。
+pub fn build_search_tokens(source: &str) -> Vec<String> {
+    let raw = source.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let lower = raw.to_lowercase();
+    let mut tokens = vec![lower.clone()];
+    let aliases: &[(&[&str], &[&str])] = &[
+        (&["微信", "wechat", "weixin"], &["wechat", "weixin", "微信"]),
+        (&["企业微信", "企微", "wxwork", "wecom"], &["wxwork", "wecom", "企业微信"]),
+        (&["飞书", "feishu", "lark"], &["feishu", "lark", "飞书"]),
+        (&["钉钉", "dingtalk"], &["dingtalk", "钉钉"]),
+        (&["qq", "tim"], &["qq", "tim"]),
+        (
+            &["vs code", "vscode", "visual studio code", "code"],
+            &["code", "visual studio code"],
+        ),
+        (&["chrome", "google chrome"], &["chrome", "google chrome"]),
+        (&["edge", "microsoft edge", "msedge"], &["msedge", "edge"]),
+        (&["outlook", "olk"], &["outlook", "olk"]),
+        (&["slack"], &["slack"]),
+        (&["telegram"], &["telegram"]),
+        (&["discord"], &["discord"]),
+        (&["cursor"], &["cursor"]),
+        (&["idea", "intellij"], &["idea64", "intellij"]),
+        (&["wps"], &["wps"]),
+    ];
+    for (keys, targets) in aliases {
+        if keys.iter().any(|k| lower == *k || lower.contains(k)) {
+            for t in *targets {
+                let s = (*t).to_string();
+                if !tokens.contains(&s) {
+                    tokens.push(s);
+                }
+            }
+        }
+    }
+    tokens
+}
+
+/// 严格校验 Windows AppUserModelId，防止非法字符或路径穿越注入 explorer 参数。
+pub fn is_safe_aumid(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.contains("..") {
+        return false;
+    }
+    trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '_' | '-' | '!' | '\\' | '/' | ':' | '{' | '}')
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn focus_app(source: Option<&str>, app_id: Option<&str>) -> Result<bool, String> {
+    use std::path::Path;
+    use windows::{
+        core::{BOOL, PWSTR},
+        Win32::{
+            Foundation::{CloseHandle, HWND, LPARAM},
+            System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+            UI::WindowsAndMessaging::{
+                BringWindowToTop, EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+                IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            },
+        },
+    };
+
+    // 第一层：枚举顶层可见窗口，按进程名 / 窗口标题匹配并置顶唤醒
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        let tokens = build_search_tokens(src);
+        if !tokens.is_empty() {
+            struct SearchCtx {
+                tokens: Vec<String>,
+                self_pid: u32,
+                best_score: u8,
+                best_hwnd: HWND,
+            }
+
+            unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                let ctx = &mut *(lparam.0 as *mut SearchCtx);
+                if !IsWindowVisible(hwnd).as_bool() {
+                    return BOOL(1);
+                }
+
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid == 0 || pid == ctx.self_pid {
+                    return BOOL(1);
+                }
+
+                let mut title_buf = [0u16; 256];
+                let tlen = GetWindowTextW(hwnd, &mut title_buf);
+                let title = if tlen > 0 {
+                    String::from_utf16_lossy(&title_buf[..tlen as usize]).to_lowercase()
+                } else {
+                    String::new()
+                };
+
+                let mut exe_stem = String::new();
+                if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    let mut path_buf = [0u16; 512];
+                    let mut size = path_buf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        handle,
+                        PROCESS_NAME_WIN32,
+                        PWSTR(path_buf.as_mut_ptr()),
+                        &mut size,
+                    )
+                    .is_ok()
+                        && size > 0
+                    {
+                        let full = String::from_utf16_lossy(&path_buf[..size as usize]);
+                        if let Some(stem) = Path::new(&full).file_stem().and_then(|s| s.to_str()) {
+                            exe_stem = stem.to_lowercase();
+                        }
+                    }
+                    let _ = CloseHandle(handle);
+                }
+
+                // 无标题的纯辅助窗口容易误匹配，跳过
+                if title.is_empty() && exe_stem.is_empty() {
+                    return BOOL(1);
+                }
+
+                let mut score = 0u8;
+                for tok in &ctx.tokens {
+                    if !exe_stem.is_empty() && exe_stem == *tok {
+                        score = score.max(if title.is_empty() { 2 } else { 4 });
+                    } else if !exe_stem.is_empty() && exe_stem.contains(tok.as_str()) {
+                        score = score.max(if title.is_empty() { 1 } else { 3 });
+                    } else if !title.is_empty() && title.contains(tok.as_str()) {
+                        score = score.max(2);
+                    }
+                }
+
+                if score > ctx.best_score {
+                    ctx.best_score = score;
+                    ctx.best_hwnd = hwnd;
+                }
+                BOOL(1)
+            }
+
+            let mut ctx = SearchCtx {
+                tokens,
+                self_pid: std::process::id(),
+                best_score: 0,
+                best_hwnd: HWND(std::ptr::null_mut()),
+            };
+            unsafe {
+                let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut SearchCtx as isize));
+                if ctx.best_score > 0 && !ctx.best_hwnd.0.is_null() {
+                    if IsIconic(ctx.best_hwnd).as_bool() {
+                        let _ = ShowWindow(ctx.best_hwnd, SW_RESTORE);
+                    }
+                    let _ = BringWindowToTop(ctx.best_hwnd);
+                    let _ = SetForegroundWindow(ctx.best_hwnd);
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    // 第二层兜底：通过 AppUserModelId 拉起（适合 UWP/MSIX 或缩在托盘的应用）
+    if let Some(aumid) = app_id.map(str::trim).filter(|s| is_safe_aumid(s)) {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("shell:AppsFolder\\{aumid}"))
+            .spawn()
+            .map_err(|e| format!("唤起应用失败: {e}"))?;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+pub fn focus_app(source: Option<&str>, _app_id: Option<&str>) -> Result<bool, String> {
+    let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    if src.chars().any(|c| c.is_control()) {
+        return Err("无效的应用名称".to_string());
+    }
+    std::process::Command::new("open")
+        .args(["-a", src])
+        .spawn()
+        .map_err(|e| format!("唤起应用失败: {e}"))?;
+    Ok(true)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn focus_app(_source: Option<&str>, _app_id: Option<&str>) -> Result<bool, String> {
+    Ok(false)
+}
+
 #[cfg(target_os = "windows")]
 pub fn is_foreground_fullscreen() -> bool {
     use windows::Win32::{
@@ -62,4 +260,28 @@ pub fn is_foreground_fullscreen() -> bool {
 #[cfg(not(target_os = "windows"))]
 pub fn is_foreground_fullscreen() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_common_chinese_app_aliases() {
+        let tokens = build_search_tokens("企业微信");
+        assert!(tokens.contains(&"wxwork".to_string()));
+        let tokens = build_search_tokens("微信");
+        assert!(tokens.contains(&"wechat".to_string()));
+        let tokens = build_search_tokens("飞书");
+        assert!(tokens.contains(&"lark".to_string()));
+    }
+
+    #[test]
+    fn validates_aumid_safety() {
+        assert!(is_safe_aumid("Microsoft.WindowsStore_8wekyb3d8bbwe!App"));
+        assert!(is_safe_aumid("Tencent.WeChat"));
+        assert!(!is_safe_aumid(""));
+        assert!(!is_safe_aumid("bad & calc.exe"));
+        assert!(!is_safe_aumid("../evil"));
+    }
 }

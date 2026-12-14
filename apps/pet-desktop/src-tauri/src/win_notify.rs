@@ -149,12 +149,19 @@ fn spawn_listener_loop(app: AppHandle, flag: Arc<AtomicBool>, settings: Arc<Sett
                                 }
                                 seen.insert(id);
 
-                                let app_name = notif
-                                    .AppInfo()
-                                    .and_then(|info| info.DisplayInfo())
-                                    .and_then(|d| d.DisplayName())
+                                let app_info = notif.AppInfo().ok();
+                                let app_name = app_info
+                                    .as_ref()
+                                    .and_then(|info| info.DisplayInfo().ok())
+                                    .and_then(|d| d.DisplayName().ok())
                                     .map(|s| s.to_string())
-                                    .unwrap_or_else(|_| "系统通知".to_string());
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "系统通知".to_string());
+                                let app_id = app_info
+                                    .as_ref()
+                                    .and_then(|info| info.AppUserModelId().ok())
+                                    .map(|s| s.to_string())
+                                    .filter(|s| !s.trim().is_empty());
 
                                 let mut lines: Vec<String> = Vec::new();
                                 if let Ok(visual) = notif.Notification().and_then(|n| n.Visual()) {
@@ -202,6 +209,7 @@ fn spawn_listener_loop(app: AppHandle, flag: Arc<AtomicBool>, settings: Arc<Sett
                                         action: Some(action),
                                         duration_ms: None,
                                         source: Some(app_name.clone()),
+                                        app_id,
                                         actions: None,
                                     };
                                     let _ = win.emit("pet-notify", &payload);

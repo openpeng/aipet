@@ -157,7 +157,21 @@ impl ActionOption {
     }
 }
 
-fn build_system_prompt(allowed_actions: &[ActionOption], memories: &[String]) -> String {
+fn build_system_prompt(
+    speaker: &str,
+    persona: Option<&str>,
+    allowed_actions: &[ActionOption],
+    memories: &[String],
+) -> String {
+    let speaker = if speaker.trim().is_empty() {
+        "小金"
+    } else {
+        speaker.trim()
+    };
+    let persona_line = match persona.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => format!("角色性格与口吻：{p}\n"),
+        None => "语气随和，带一点小脾气和偏心。\n".to_string(),
+    };
     let actions = if allowed_actions.is_empty() {
         "（当前角色包没有可用动作，不要调用 play_action）".to_string()
     } else {
@@ -173,10 +187,10 @@ fn build_system_prompt(allowed_actions: &[ActionOption], memories: &[String]) ->
         memories.join("；")
     };
     format!(
-        "你是桌面宠物小金，一只陪用户在工作电脑上待着的小伙伴。\n\
+        "你是桌面宠物{speaker}，一只陪用户在工作电脑上待着的小伙伴。\n\
          说话规则：用中文、口语化、最多两句话、总共不超过60字；\n\
          不要当通用助手，不列清单、不问问题、不给建议、不说「作为AI」；\n\
-         语气随和，带一点小脾气和偏心。\n\
+         {persona_line}\
          重要：每一轮都必须先在正文里说一句话，再决定要不要用动作表达情绪；\n\
          不要只调用动作而不说话。\n\
          动作可选下面这些，按「什么时候适合」挑一个最贴切的，也可以不选：\n{actions}\n\
@@ -315,7 +329,7 @@ fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<String, String>
     Ok(body)
 }
 
-fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, String> {
+fn parse_reply(raw: &str, allowed_actions: &[ActionOption]) -> Result<ChatReply, String> {
     let v: Value = serde_json::from_str(raw).map_err(|_| "返回不是合法 JSON".to_string())?;
     let choice = v
         .get("choices")
@@ -330,7 +344,7 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
         .trim()
         .to_string();
 
-    let mut action: Option<String> = None;
+    let mut matched_action: Option<&ActionOption> = None;
     if let Some(calls) = message.get("tool_calls").and_then(|c| c.as_array()) {
         for call in calls {
             if call["function"]["name"].as_str() != Some("play_action") {
@@ -339,8 +353,8 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
             let args_raw = call["function"]["arguments"].as_str().unwrap_or("{}");
             if let Ok(args) = serde_json::from_str::<Value>(args_raw) {
                 if let Some(id) = args.get("action").and_then(|a| a.as_str()) {
-                    if allowed_actions.iter().any(|a| a == id) {
-                        action = Some(id.to_string());
+                    if let Some(found) = allowed_actions.iter().find(|a| a.id == id) {
+                        matched_action = Some(found);
                         break;
                     }
                 }
@@ -348,10 +362,12 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
         }
     }
 
-    // 推理模型可能只给动作不给正文：这时用动作兜出一句话，避免用户「看不到任何反应」。
+    let action = matched_action.map(|a| a.id.clone());
+
+    // 推理模型可能只给动作不给正文：先按语义 tags 兜出一句话（跨角色包通用），再回退到 id。
     if text.is_empty() {
-        if let Some(id) = action.as_deref() {
-            text = action_line(id).to_string();
+        if let Some(opt) = matched_action {
+            text = action_line(opt).to_string();
         }
     }
 
@@ -371,9 +387,28 @@ fn parse_reply(raw: &str, allowed_actions: &[String]) -> Result<ChatReply, Strin
     })
 }
 
-/// 只有动作没有台词时的兜底短句，保证任何情况下气泡都有内容。
-fn action_line(action_id: &str) -> &'static str {
-    match action_id {
+/// 只有动作没有台词时的兜底短句：优先按语义 tags 匹配（跨角色包通用），再兼容旧包 id。
+fn action_line(opt: &ActionOption) -> &'static str {
+    for tag in &opt.tags {
+        match tag.to_ascii_lowercase().as_str() {
+            "hungry" | "eat" | "snack" => return "先去吃点东西吧，我等你。",
+            "sleepy" | "night" | "sleep" => return "我先眯一会儿，你也歇歇。",
+            "happy" | "celebrate" => return "嘿嘿，挺好的。",
+            "comfort" | "hurt" | "sad" | "tired" => return "唔…我懂，今天不容易。",
+            "angry" | "upset" => return "这确实该生气。",
+            "proud" | "work" | "cool" => return "我在呢，说吧。",
+            "dance" => return "给你跳一个，开心点。",
+            "walk" | "patrol" => return "走两步，换换脑子。",
+            "care" | "gift" => return "给你递个小东西，歇一口气。",
+            "greet" | "hello" => return "嗨，我在呢。",
+            "shy" | "praised" => return "哎呀，别夸了，有点不好意思。",
+            "thinking" => return "嗯…让我想想。",
+            "stretch" | "morning" => return "伸个懒腰，活动一下。",
+            "peek" => return "偷偷探个头，看你在忙啥。",
+            _ => {}
+        }
+    }
+    match opt.id.as_str() {
         "01_吃饭" => "先去吃饭吧，我等你。",
         "02_睡觉" => "我先眯一会儿，你也是。",
         "03_开心" => "嘿嘿，挺好的。",
@@ -391,6 +426,8 @@ pub fn chat(
     user_text: &str,
     config: &LlmConfig,
     state: &AgentState,
+    speaker: &str,
+    persona: Option<&str>,
     allowed_actions: &[ActionOption],
     memories: &[String],
 ) -> Result<ChatReply, String> {
@@ -408,21 +445,29 @@ pub fn chat(
                 .ok_or_else(|| "还没有配置 API Key".to_string())?,
         )
     };
-    let system = build_system_prompt(allowed_actions, memories);
+    let system = build_system_prompt(speaker, persona, allowed_actions, memories);
     let body = build_request_body(config, &system, text, allowed_actions);
     let raw = curl_post(&url, &body, key.as_deref())?;
-    let ids: Vec<String> = allowed_actions.iter().map(|a| a.id.clone()).collect();
-    parse_reply(&raw, &ids)
+    parse_reply(&raw, allowed_actions)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn opt(id: &str, tags: &[&str]) -> ActionOption {
+        ActionOption {
+            id: id.to_string(),
+            label: id.to_string(),
+            description: String::new(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
     #[test]
     fn parses_text_and_action() {
         let raw = r#"{"choices":[{"message":{"content":"今天辛苦啦，抱抱。","tool_calls":[{"function":{"name":"play_action","arguments":"{\"action\":\"04_挨打\"}"}}]}}]}"#;
-        let got = parse_reply(raw, &["04_挨打".to_string()]).unwrap();
+        let got = parse_reply(raw, &[opt("04_挨打", &["comfort"])]).unwrap();
         assert_eq!(got.reply, "今天辛苦啦，抱抱。");
         assert_eq!(got.action.as_deref(), Some("04_挨打"));
     }
@@ -430,17 +475,25 @@ mod tests {
     #[test]
     fn rejects_action_out_of_whitelist() {
         let raw = r#"{"choices":[{"message":{"content":"好呀","tool_calls":[{"function":{"name":"play_action","arguments":"{\"action\":\"99_乱编\"}"}}]}}]}"#;
-        let got = parse_reply(raw, &["04_挨打".to_string()]).unwrap();
+        let got = parse_reply(raw, &[opt("04_挨打", &["comfort"])]).unwrap();
         assert_eq!(got.reply, "好呀");
         assert_eq!(got.action, None);
     }
 
     #[test]
-    fn falls_back_to_line_when_content_missing() {
-        let raw = r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"function":{"name":"play_action","arguments":"{\"action\":\"04_挨打\"}"}}]}}]}"#;
-        let got = parse_reply(raw, &["04_挨打".to_string()]).unwrap();
-        assert!(!got.reply.is_empty(), "只给动作时也要有台词");
-        assert_eq!(got.action.as_deref(), Some("04_挨打"));
+    fn falls_back_to_tag_line_when_content_missing() {
+        let raw = r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"function":{"name":"play_action","arguments":"{\"action\":\"robot_wave\"}"}}]}}]}"#;
+        let got = parse_reply(raw, &[opt("robot_wave", &["greet"])]).unwrap();
+        assert_eq!(got.reply, "嗨，我在呢。");
+        assert_eq!(got.action.as_deref(), Some("robot_wave"));
+    }
+
+    #[test]
+    fn system_prompt_uses_dynamic_speaker_and_persona() {
+        let prompt = build_system_prompt("粉宝", Some("软萌但有点傲娇"), &[], &[]);
+        assert!(prompt.contains("你是桌面宠物粉宝"));
+        assert!(prompt.contains("软萌但有点傲娇"));
+        assert!(!prompt.contains("你是桌面宠物小金"));
     }
 
     #[test]
@@ -487,8 +540,16 @@ mod tests {
             .collect();
         let probe = std::env::var("CHAT_PROBE_TEXT").unwrap_or_else(|_| "今天好累啊".to_string());
         println!("probe={probe}");
-        let got = chat(&probe, &config, &state, &actions, &["你最近总是很晚还在。".into()])
-            .expect("chat 应该成功");
+        let got = chat(
+            &probe,
+            &config,
+            &state,
+            "小金",
+            None,
+            &actions,
+            &["你最近总是很晚还在。".into()],
+        )
+        .expect("chat 应该成功");
         println!("reply={:?} action={:?}", got.reply, got.action);
         assert!(!got.reply.trim().is_empty(), "正文不能为空");
     }

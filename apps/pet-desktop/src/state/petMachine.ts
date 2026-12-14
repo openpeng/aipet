@@ -22,6 +22,8 @@ export interface PetManifest {
   name: string;
   /** 可选：说话气泡的署名主体名；缺省时从 name 推断 */
   speaker?: string;
+  /** 可选：AI 聊天时注入的角色性格与口吻 */
+  persona?: string;
   canvasSize: [number, number];
   states: Record<string, PetStateSpec>;
 }
