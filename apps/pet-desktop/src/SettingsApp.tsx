@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AppSettings, NotifyRule, isQuietNow } from "./state/settings";
+import { AppSettings, NotifyRule, Reminder, isQuietNow } from "./state/settings";
 import { InstalledPack, MarketPack } from "./state/petMachine";
 
 interface ActionMeta {
@@ -33,6 +33,9 @@ const TABS = [
   { id: "interaction", label: "互动" },
   { id: "notify", label: "通知与规则" },
 ] as const;
+
+/** 定时提醒的间隔分钟选项 */
+const INTERVALS = [5, 10, 15, 20, 30, 45, 60, 90, 120];
 
 type TabId = (typeof TABS)[number]["id"];
 
@@ -233,6 +236,38 @@ export default function SettingsApp() {
   const removeRule = (id: string) => {
     if (!settings) return;
     persist({ ...settings, rules: settings.rules.filter((r) => r.id !== id) });
+  };
+
+  const addReminder = () => {
+    if (!settings) return;
+    persist({
+      ...settings,
+      reminders: [
+        ...settings.reminders,
+        {
+          id: `rem_${Date.now()}`,
+          enabled: true,
+          intervalMin: 45,
+          windowStart: "09:00",
+          windowEnd: "21:00",
+          message: "起来活动一下，伸个懒腰吧～",
+          action: "03_开心",
+        },
+      ],
+    });
+  };
+
+  const updateReminder = (id: string, patch: Partial<Reminder>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      reminders: settings.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    });
+  };
+
+  const removeReminder = (id: string) => {
+    if (!settings) return;
+    persist({ ...settings, reminders: settings.reminders.filter((r) => r.id !== id) });
   };
 
   const testWebhook = async () => {
@@ -758,6 +793,115 @@ export default function SettingsApp() {
               onBlur={() => persist(settings)}
             />
           </div>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <div className="card-head">
+          <h2>定时提醒</h2>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn" onClick={addReminder}>
+              + 新增提醒
+            </button>
+            <button className="btn active" disabled={saving} onClick={() => persist(settings)}>
+              保存提醒
+            </button>
+          </div>
+        </div>
+        <div className="rules-list">
+          <div className="rule-item reminder-item rule-head">
+            <span />
+            <span className="row-desc">间隔</span>
+            <span className="row-desc">提醒内容</span>
+            <span className="row-desc">动作</span>
+            <span />
+          </div>
+          {settings.reminders.map((rem) => (
+            <div key={rem.id} className="reminder-block">
+              <div className="rule-item reminder-item">
+                <input
+                  type="checkbox"
+                  checked={rem.enabled}
+                  onChange={(e) =>
+                    persist({
+                      ...settings,
+                      reminders: settings.reminders.map((r) =>
+                        r.id === rem.id ? { ...r, enabled: e.target.checked } : r
+                      ),
+                    })
+                  }
+                />
+                <select
+                  className="input"
+                  value={rem.intervalMin}
+                  onChange={(e) =>
+                    persist({
+                      ...settings,
+                      reminders: settings.reminders.map((r) =>
+                        r.id === rem.id ? { ...r, intervalMin: Number(e.target.value) } : r
+                      ),
+                    })
+                  }
+                >
+                  {INTERVALS.map((n) => (
+                    <option key={n} value={n}>
+                      每 {n} 分钟
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="input"
+                  value={rem.message}
+                  placeholder="提醒内容"
+                  onChange={(e) => updateReminder(rem.id, { message: e.target.value })}
+                  onBlur={() => persist(settings)}
+                />
+                <select
+                  className="input"
+                  value={rem.action}
+                  onChange={(e) =>
+                    persist({
+                      ...settings,
+                      reminders: settings.reminders.map((r) =>
+                        r.id === rem.id ? { ...r, action: e.target.value } : r
+                      ),
+                    })
+                  }
+                >
+                  {actions.map((act) => (
+                    <option key={act.id} value={act.id}>
+                      [{act.group}] {act.label}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn danger" onClick={() => removeReminder(rem.id)}>
+                  删
+                </button>
+              </div>
+              <div className="reminder-window">
+                <span className="row-desc">生效时段</span>
+                <input
+                  className="input"
+                  type="time"
+                  value={rem.windowStart}
+                  onChange={(e) => updateReminder(rem.id, { windowStart: e.target.value })}
+                  onBlur={() => persist(settings)}
+                />
+                <span className="row-desc">→</span>
+                <input
+                  className="input"
+                  type="time"
+                  value={rem.windowEnd}
+                  onChange={(e) => updateReminder(rem.id, { windowEnd: e.target.value })}
+                  onBlur={() => persist(settings)}
+                />
+                <span className="row-desc">留空或起≥止 = 全天</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="row-desc">
+          进入生效时段后每满一个间隔提醒一次（首次从进入时段 / 启用起算一个间隔），走气泡 + 提示音；勿扰时段与隐身时只进收件箱。默认带两条示例，改间隔勾选启用即可。
         </div>
       </section>
 

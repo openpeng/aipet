@@ -438,6 +438,32 @@ body,
   margin-top: 0;
 }
 
+/* 定时提醒：每行 = 勾选 / 间隔 / 内容 / 动作 / 删除，第二行放生效时段 */
+.reminder-item {
+  grid-template-columns: 20px 110px 1.5fr 1.2fr 34px;
+}
+
+.reminder-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.reminder-window {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 26px;
+}
+
+.reminder-window input[type="time"] {
+  width: 96px;
+}
+
 .input {
   background: #14171f;
   color: #eef1f6;

@@ -9,6 +9,21 @@ export interface NotifyRule {
   titlePrefix: string;
 }
 
+export interface Reminder {
+  id: string;
+  enabled: boolean;
+  /** 间隔分钟数：进入生效时段后每隔这么久提醒一次 */
+  intervalMin: number;
+  /** 生效时段起 HH:MM；留空或起>=止 = 全天生效 */
+  windowStart: string;
+  /** 生效时段止 HH:MM */
+  windowEnd: string;
+  /** 提醒内容（气泡正文） */
+  message: string;
+  /** 触发时播放的动作 id */
+  action: string;
+}
+
 export interface AppSettings {
   scale: number;
   fullscreenHide: boolean;
@@ -39,6 +54,8 @@ export interface AppSettings {
   /** 模型名 */
   chatModel: string;
   rules: NotifyRule[];
+  /** 定时提醒列表：到点走 pet-notify 通知链路 */
+  reminders: Reminder[];
 }
 
 export const SETTINGS_FALLBACK: AppSettings = {
@@ -60,9 +77,13 @@ export const SETTINGS_FALLBACK: AppSettings = {
   chatBaseUrl: "https://api.deepseek.com/v1",
   chatModel: "deepseek-chat",
   rules: [],
+  reminders: [
+    { id: "rem_activity", enabled: false, intervalMin: 45, windowStart: "09:00", windowEnd: "21:00", message: "起来活动一下，伸个懒腰吧～", action: "03_开心" },
+    { id: "rem_water", enabled: false, intervalMin: 60, windowStart: "09:00", windowEnd: "21:00", message: "喝口水，休息五分钟～", action: "03_开心" },
+  ],
 };
 
-function parseClock(value: string): number | null {
+export function parseClock(value: string): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
   if (!m) return null;
   const hour = Number(m[1]);

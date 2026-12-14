@@ -97,6 +97,7 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 
 - 跨语言字段一律 camelCase；新增设置项要同时改 `settings.rs` 与 `state/settings.ts` 的类型和默认值，否则解析失败会静默回落默认配置。
 - 动作 id 形如 `03_开心`；显示名可被 manifest 的 `label` 覆盖；动作缺失时回退 `00_待机`。AI 只能选当前角色包里的动作，白名单校验在 `agent.rs`。
+- 定时提醒：数据存 `settings.reminders`（间隔分钟 `intervalMin` + 生效时段 `windowStart/End`，留空或起≥止=全天），由 `App.tsx` 的 10s 轮询进入时段后按间隔触发，直接调 `handleNotify` 复用整条通知链路（勿扰 / 隐身自动只入收件箱）；最近触发时间存 localStorage `xiaojin.reminderLastFired.v1`（id → epoch ms，首次从「现在或当天窗口起点」起算一个间隔）。不要另起 Rust 定时器、通知通道或第二轮实现。
 - 新增动作必须写 `description` 与 `tags`（`python scripts/build_pet_pack.py check` 会校验），否则模型只能按 id 猜，表现为「不管说什么都回待机」。`tags` 同时驱动跨角色包的兜底台词与快捷栏推荐。
 - `scripts/action_prompts.json` 已有 12 组动作 Prompt，但内置包目前只落地 9 个动作：`10_害羞` / `14_招手` / `15_递东西` 只有 Prompt 与语义，尚未出帧。补美术后直接加进 `manifest.json` 即可，无需改代码。
 - `petpack.rs` 用 `include_str!("../../public/petpack/xiaojin/manifest.json")` 编译期读取内置包：移动或改名会导致构建失败。

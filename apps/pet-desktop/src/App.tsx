@@ -9,7 +9,7 @@ import {
   groupActionItems,
   PetManifest,
 } from "./state/petMachine";
-import { AppSettings, formatClock, isQuietNow } from "./state/settings";
+import { AppSettings, Reminder, formatClock, isQuietNow, parseClock } from "./state/settings";
 
 interface BubbleAction {
   label: string;
@@ -136,6 +136,37 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 
 function dayKey(d = new Date()): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+// 定时提醒的最近触发时间：id → epoch ms，用于按间隔计算下次触发
+const REMINDER_LAST_KEY = "xiaojin.reminderLastFired.v1";
+
+function loadReminderLast(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(REMINDER_LAST_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 当前时刻是否在提醒的生效时段内；窗口留空或起>=止 = 全天 */
+function reminderInWindow(r: Reminder, now: Date): boolean {
+  const start = parseClock(r.windowStart);
+  const end = parseClock(r.windowEnd);
+  if (start === null || end === null || start >= end) return true;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return cur >= start && cur < end;
+}
+
+/** 今天的生效时段起点（epoch ms）；全天返回 null */
+function windowStartMs(r: Reminder, now: Date): number | null {
+  const start = parseClock(r.windowStart);
+  const end = parseClock(r.windowEnd);
+  if (start === null || end === null || start >= end) return null;
+  const d = new Date(now);
+  d.setHours(Math.floor(start / 60), start % 60, 0, 0);
+  return d.getTime();
 }
 
 function defaultStats(): PetStats {
@@ -365,6 +396,7 @@ export default function App() {
   const pomoSettledRef = useRef<number | null>(null);
   const pomoEndsAtRef = useRef<number | null>(null);
   const hiddenRef = useRef<boolean>(false);
+  const reminderLastRef = useRef<Record<string, number>>(loadReminderLast());
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -1000,6 +1032,53 @@ export default function App() {
     playAction,
     persistStats,
   ]);
+
+  // 定时提醒：进入生效时段后按间隔重复触发，复用 handleNotify（勿扰 / 隐身自动只入收件箱）
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const s = settingsRef.current;
+      if (!s?.reminders?.length) return;
+      const now = Date.now();
+      const d = new Date(now);
+      const last = reminderLastRef.current;
+      let changed = false;
+      for (const r of s.reminders) {
+        if (!r.enabled || !reminderInWindow(r, d)) continue;
+        const winStart = windowStartMs(r, d);
+        const prev = last[r.id];
+        // 锚点：上次触发与今天窗口起点取较大者；从未触发则从「现在或今天窗口起点」起算一个间隔
+        const anchor =
+          prev === undefined
+            ? winStart === null
+              ? now
+              : Math.max(now, winStart)
+            : Math.max(prev, winStart ?? prev);
+        const due = anchor + Math.max(1, r.intervalMin) * 60_000;
+        if (now < due) continue;
+        last[r.id] = now;
+        changed = true;
+        handleNotify({
+          title: "⏰ 定时提醒",
+          body: r.message,
+          action: r.action || "03_开心",
+          durationMs: 6000,
+          source: "reminder",
+        });
+      }
+      if (changed) {
+        // 清理已被删除提醒的残留记录
+        for (const key of Object.keys(last)) {
+          if (!s.reminders.some((r) => r.id === key)) delete last[key];
+        }
+        try {
+          localStorage.setItem(REMINDER_LAST_KEY, JSON.stringify(last));
+        } catch {
+          /* 存储不可用时本次触发仍然生效 */
+        }
+      }
+    }, 10_000);
+    return () => window.clearInterval(id);
+  }, [handleNotify]);
 
   // L4 仪式：早安 / 收工 / 深夜劝睡（每天各一次，勿扰时跳过）
   useEffect(() => {
