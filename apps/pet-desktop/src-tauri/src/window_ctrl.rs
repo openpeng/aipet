@@ -262,6 +262,34 @@ pub fn is_foreground_fullscreen() -> bool {
     false
 }
 
+/// 系统级空闲秒数：距上一次键盘 / 鼠标输入过了多久。
+/// 用来区分「用户正在忙」与「用户离开了座位」——比「多久没碰桌宠」准得多。
+#[cfg(target_os = "windows")]
+pub fn system_idle_secs() -> u64 {
+    use windows::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    unsafe {
+        if !GetLastInputInfo(&mut info).as_bool() {
+            return 0;
+        }
+        // dwTime 是 32 位毫秒计数，跨 49.7 天会回绕，必须用 wrapping_sub
+        let elapsed = GetTickCount().wrapping_sub(info.dwTime);
+        u64::from(elapsed / 1000)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn system_idle_secs() -> u64 {
+    0
+}
+
 /// 寻找最靠前的可见普通应用窗口矩形 (left, top, right, bottom)，跳过桌宠自身、桌面与任务栏。
 #[cfg(target_os = "windows")]
 pub fn find_target_window_rect() -> Option<(i32, i32, i32, i32)> {

@@ -115,6 +115,11 @@ impl AgentState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
+
+    /// 供 Rust 宿主注入 sidecar 环境变量（绝不暴露给前端或写入命令行）。
+    pub fn key_value(&self) -> Option<String> {
+        self.read_key()
+    }
 }
 
 fn stamp() -> u128 {

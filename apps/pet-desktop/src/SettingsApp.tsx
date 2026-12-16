@@ -27,6 +27,14 @@ interface MemoryItem {
   corrected?: boolean;
 }
 
+interface AssistantStatus {
+  running: boolean;
+  managed: boolean;
+  baseUrl: string;
+  mode: string;
+  lastError: string | null;
+}
+
 const TABS = [
   { id: "appearance", label: "外观" },
   { id: "skin", label: "皮肤" },
@@ -56,6 +64,14 @@ export default function SettingsApp() {
   const [editingMemId, setEditingMemId] = useState<string | null>(null);
   const [editingMemText, setEditingMemText] = useState("");
   const [assistantStatus, setAssistantStatus] = useState<string>("");
+  const [assistantInfo, setAssistantInfo] = useState<AssistantStatus | null>(null);
+  const [showPluginFrame, setShowPluginFrame] = useState(false);
+
+  const refreshAssistantInfo = () => {
+    invoke<AssistantStatus>("assistant_status")
+      .then(setAssistantInfo)
+      .catch(() => setAssistantInfo(null));
+  };
 
   const refreshPacks = () => {
     invoke<InstalledPack[]>("list_packs").then(setPacks).catch(() => {});
@@ -130,6 +146,7 @@ export default function SettingsApp() {
       await invoke("set_chat_key", { key: chatKeyDraft });
       setChatKeyDraft("");
       refreshChatKey();
+      refreshAssistantInfo();
       flash(clearing ? "已清除密钥" : "密钥已保存到本机");
     } catch (err) {
       flash(`保存密钥失败: ${err}`);
@@ -172,6 +189,7 @@ export default function SettingsApp() {
     refreshMemories();
     refreshPacks();
     refreshChatKey();
+    refreshAssistantInfo();
 
     let unlisten: (() => void) | undefined;
     let unlistenPack: (() => void) | undefined;
@@ -752,11 +770,13 @@ export default function SettingsApp() {
       </section>
 
       <section className="settings-card">
-        <h2>关联外部助理（aibotnote）</h2>
+        <h2>内置助理与插件</h2>
         <div className="setting-row">
           <div>
-            <div className="row-label">启用助理联动</div>
-            <div className="row-desc">开启后可从桌面快捷栏「📝」直接记一笔同步给助理</div>
+            <div className="row-label">启用内置助理</div>
+            <div className="row-desc">
+              开启后可从桌面快捷栏「📝」记一笔、打开工作台；助理内核由应用内置启动（127.0.0.1:19821）
+            </div>
           </div>
           <input
             type="checkbox"
@@ -766,26 +786,34 @@ export default function SettingsApp() {
         </div>
         <div className="setting-row">
           <div>
-            <div className="row-label">助理 API 地址</div>
-            <div className="row-desc">{assistantStatus || "默认 http://127.0.0.1:3456"}</div>
+            <div className="row-label">助理状态</div>
+            <div className="row-desc">
+              {assistantInfo
+                ? assistantInfo.running
+                  ? `运行中（${assistantInfo.mode === "dev" ? "开发模式" : assistantInfo.mode === "bundled" ? "随包内核" : "已有实例"}${assistantInfo.managed ? " · 由小金托管" : ""}）`
+                  : assistantInfo.lastError
+                    ? `未运行：${assistantInfo.lastError}`
+                    : "未运行"
+                : "正在查询状态…"}
+            </div>
           </div>
           <div className="scale-controls">
-            <input
-              className="input"
-              value={settings.assistantUrl}
-              onChange={(e) => persist({ ...settings, assistantUrl: e.target.value })}
-              placeholder="http://127.0.0.1:3456"
-              style={{ width: 175 }}
-            />
+            <button className="btn" onClick={() => refreshAssistantInfo()}>
+              刷新
+            </button>
             <button
               className="btn"
               onClick={async () => {
                 setAssistantStatus("正在测试连接…");
                 try {
-                  await invoke<string>("assistant_health", { baseUrl: settings.assistantUrl });
-                  setAssistantStatus("已连接（服务正常）");
-                  setToast("助理连接正常");
-                  setTimeout(() => setToast(""), 2400);
+                  const info = await invoke<AssistantStatus>("assistant_status");
+                  setAssistantInfo(info);
+                  const text = await invoke<string>("assistant_health", {
+                    baseUrl: settings.assistantUrl,
+                  });
+                  const parsed = JSON.parse(text) as { ok?: boolean; version?: string };
+                  setAssistantStatus(parsed.ok ? "已连接（服务正常）" : "服务返回异常");
+                  flash("助理连接正常");
                 } catch (err) {
                   setAssistantStatus(`连接失败：${String(err)}`);
                 }
@@ -793,29 +821,86 @@ export default function SettingsApp() {
             >
               测试连接
             </button>
+            <button
+              className="btn"
+              onClick={async () => {
+                try {
+                  const info = await invoke<AssistantStatus>("assistant_restart");
+                  setAssistantInfo(info);
+                  flash(info.running ? "助理已重启" : "助理重启失败，请查看日志");
+                } catch (err) {
+                  flash(`重启失败：${String(err)}`);
+                }
+              }}
+            >
+              重启助理
+            </button>
           </div>
         </div>
         <div className="setting-row">
           <div>
-            <div className="row-label">助理看板地址</div>
-            <div className="row-desc">点击可直接在浏览器打开本地看板与日历</div>
+            <div className="row-label">助理 API 地址</div>
+            <div className="row-desc">{assistantStatus || "默认 http://127.0.0.1:19821（内置 sidecar 托管）"}</div>
           </div>
           <div className="scale-controls">
             <input
               className="input"
-              value={settings.assistantWebUrl}
-              onChange={(e) => persist({ ...settings, assistantWebUrl: e.target.value })}
-              placeholder="http://127.0.0.1:5173"
+              value={settings.assistantUrl}
+              onChange={(e) => persist({ ...settings, assistantUrl: e.target.value })}
+              placeholder="http://127.0.0.1:19821"
               style={{ width: 175 }}
             />
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-label">工作台</div>
+            <div className="row-desc">
+              记一记 / 关注 / 日历 / 理一理 / 流程 / 通道 / 账单一站式入口
+            </div>
+          </div>
+          <div className="scale-controls">
+            <button className="btn" onClick={() => invoke("open_workspace_window").catch(() => {})}>
+              打开工作台
+            </button>
             <button
               className="btn"
-              onClick={() => invoke("open_external", { url: settings.assistantWebUrl }).catch(() => {})}
+              onClick={() => invoke("open_external", { url: settings.assistantWebUrl || settings.assistantUrl }).catch(() => {})}
             >
-              打开看板
+              浏览器打开
             </button>
           </div>
         </div>
+        <div className="setting-row">
+          <div>
+            <div className="row-label">插件管理</div>
+            <div className="row-desc">
+              安装 .aibotplugin、启用/停用/重载/卸载、按 schema 配置、日志与权限说明；插件代码与数据使用独立目录
+            </div>
+          </div>
+          <div className="scale-controls">
+            <button
+              className="btn"
+              onClick={() =>
+                invoke("open_external", {
+                  url: `${(settings.assistantWebUrl || settings.assistantUrl).replace(/\/+$/, "")}/?tab=plugins`,
+                }).catch(() => {})
+              }
+            >
+              工作台打开
+            </button>
+            <button className="btn" onClick={() => setShowPluginFrame((v) => !v)}>
+              {showPluginFrame ? "收起" : "在此管理"}
+            </button>
+          </div>
+        </div>
+        {showPluginFrame && (
+          <iframe
+            title="插件管理"
+            src={`${(settings.assistantWebUrl || settings.assistantUrl).replace(/\/+$/, "")}/?tab=plugins`}
+            style={{ width: "100%", height: 380, border: "1px solid #e2e8f0", borderRadius: 10, marginTop: 10 }}
+          />
+        )}
       </section>
           </>
         )}

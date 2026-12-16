@@ -1,0 +1,24 @@
+{
+  "name": "xiaojin-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @aibotnote/server dev",
+    "dev:web": "pnpm --filter @aibotnote/web dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm --filter @aibotnote/server test",
+    "bundle:server": "node tools/bundle-server.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "fflate": "^0.8.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

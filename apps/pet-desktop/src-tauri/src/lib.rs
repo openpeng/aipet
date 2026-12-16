@@ -1,4 +1,5 @@
 mod agent;
+mod assistant;
 mod memory;
 mod petpack;
 mod settings;
@@ -7,6 +8,7 @@ mod win_notify;
 mod window_ctrl;
 
 use agent::{AgentState, ChatReply, LlmConfig};
+use assistant::AssistantState;
 use memory::{MemoryItem, MemoryState};
 use petpack::{import_petpack_zip, ActionMeta, InstalledPack, PetPackInfo, PetPackState};
 use settings::{AppSettings, SettingsState};
@@ -182,7 +184,7 @@ fn ensure_http_url(url: &str) -> Result<&str, String> {
 }
 
 /// 用系统 curl 取文本（Windows 10+ 自带），避免给应用加一整套 TLS 依赖。
-fn http_get_text(url: &str) -> Result<String, String> {
+pub(crate) fn http_get_text(url: &str) -> Result<String, String> {
     let target = ensure_http_url(url)?;
     let out = std::process::Command::new("curl")
         .args([
@@ -210,7 +212,7 @@ fn http_get_text(url: &str) -> Result<String, String> {
 }
 
 /// 用系统 curl 发 JSON POST（stdin 传递 body，避免命令行引号与编码问题）。
-fn http_post_json(url: &str, body: &str, timeout_sec: u32) -> Result<String, String> {
+pub(crate) fn http_post_json(url: &str, body: &str, timeout_sec: u32) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
     let target = ensure_http_url(url)?;
@@ -269,7 +271,11 @@ async fn assistant_health(base_url: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn assistant_send_note(base_url: String, content: String) -> Result<String, String> {
+async fn assistant_send_note(
+    base_url: String,
+    content: String,
+    assistant_state: State<'_, Arc<AssistantState>>,
+) -> Result<String, String> {
     let base = base_url.trim().trim_end_matches('/').to_string();
     let text = content.trim().to_string();
     if base.is_empty() {
@@ -278,15 +284,47 @@ async fn assistant_send_note(base_url: String, content: String) -> Result<String
     if text.is_empty() {
         return Err("内容不能为空".to_string());
     }
-    let url = format!("{base}/api/records");
+    let url = format!("{base}/api/pet/input");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dedupe_key = format!("pet_{stamp}");
     let body = serde_json::json!({
+        "kind": "note",
         "content": text,
-        "source": "pet_desktop"
+        "dedupeKey": dedupe_key,
     })
     .to_string();
-    tauri::async_runtime::spawn_blocking(move || http_post_json(&url, &body, 12))
-        .await
-        .map_err(|e| format!("投递任务异常: {e}"))?
+    let content_for_queue = text.clone();
+    let dir = assistant_state.dir.clone();
+    let base_for_flush = base.clone();
+    let attempt = tauri::async_runtime::spawn_blocking(move || {
+        http_post_json(&url, &body, 12)
+    })
+    .await
+    .map_err(|e| format!("投递任务异常: {e}"))?;
+
+    match attempt {
+        Ok(resp) => {
+            // 顺便补投历史离线队列（非阻塞）
+            let dir_c = dir.clone();
+            std::thread::spawn(move || {
+                let _ = assistant::flush_pending(&dir_c, &base_for_flush);
+            });
+            Ok(resp)
+        }
+        Err(err) => {
+            // sidecar 离线：暂存本地待发队列，恢复后自动补投（不丢、不重复）
+            let key = assistant::enqueue_pending(&dir, &content_for_queue)?;
+            Ok(serde_json::json!({
+                "queued": true,
+                "dedupeKey": key,
+                "reason": err,
+            })
+            .to_string())
+        }
+    }
 }
 
 fn download_to_temp(url: &str) -> Result<PathBuf, String> {
@@ -378,6 +416,8 @@ fn save_settings(
     app: tauri::AppHandle,
     mut next: AppSettings,
     settings: State<'_, Arc<SettingsState>>,
+    agent: State<'_, Arc<AgentState>>,
+    assistant: State<'_, Arc<AssistantState>>,
 ) -> Result<AppSettings, String> {
     // 窗口位置由 Rust 侧维护，番茄钟由专用命令写入，前端整包保存不覆盖这两类字段
     let current = settings.get();
@@ -385,10 +425,18 @@ fn save_settings(
     next.window_y = current.window_y;
     next.pomodoro_ends_at = current.pomodoro_ends_at;
 
+    let llm_changed = current.chat_provider != next.chat_provider
+        || current.chat_base_url != next.chat_base_url
+        || current.chat_model != next.chat_model;
+
     let saved = settings.update(next)?;
     if let Some(win) = app.get_webview_window("main") {
         let _ = apply_pet_scale(&win, saved.scale);
         let _ = win.emit("settings-updated", &saved);
+    }
+    // LLM 配置变化时重启助理 sidecar，让新 env 生效（key 不落盘到 sidecar 配置）
+    if llm_changed {
+        assistant::restart(&app, &settings, &agent, &assistant);
     }
     Ok(saved)
 }
@@ -572,8 +620,16 @@ fn has_chat_key(agent: State<'_, Arc<AgentState>>) -> bool {
 }
 
 #[tauri::command]
-fn set_chat_key(agent: State<'_, Arc<AgentState>>, key: String) -> Result<(), String> {
-    agent.set_key(&key)
+fn set_chat_key(
+    app: tauri::AppHandle,
+    agent: State<'_, Arc<AgentState>>,
+    settings: State<'_, Arc<SettingsState>>,
+    assistant: State<'_, Arc<AssistantState>>,
+    key: String,
+) -> Result<(), String> {
+    agent.set_key(&key)?;
+    assistant::restart(&app, &settings, &agent, &assistant);
+    Ok(())
 }
 
 fn toggle_visible(app: &tauri::AppHandle) -> bool {
@@ -595,6 +651,7 @@ fn toggle_visible(app: &tauri::AppHandle) -> bool {
 
 fn build_tray_menu(app: &tauri::AppHandle, actions: &[ActionMeta]) -> tauri::Result<Menu<Wry>> {
     let settings_i = MenuItem::with_id(app, "open_settings", "设置与通知规则", true, None::<&str>)?;
+    let workspace_i = MenuItem::with_id(app, "open_workspace", "打开工作台", true, None::<&str>)?;
     let test_notify_i = MenuItem::with_id(app, "test_notify", "测试提醒气泡", true, None::<&str>)?;
     let win_notify_i =
         MenuItem::with_id(app, "win_notify", "开启 Windows 通知接管", true, None::<&str>)?;
@@ -619,6 +676,7 @@ fn build_tray_menu(app: &tauri::AppHandle, actions: &[ActionMeta]) -> tauri::Res
 
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
         &settings_i,
+        &workspace_i,
         &test_notify_i,
         &win_notify_i,
         &pomo_i,
@@ -705,7 +763,11 @@ pub fn run() {
             has_chat_key,
             set_chat_key,
             assistant_health,
-            assistant_send_note
+            assistant_send_note,
+            assistant::assistant_status,
+            assistant::assistant_restart,
+            assistant::assistant_input_result,
+            assistant::open_workspace_window
         ])
         .setup(|app| {
             let data_dir = app
@@ -726,7 +788,7 @@ pub fn run() {
 
             // API key 单独存放，get_settings 永不携带它
             let agent_state = Arc::new(AgentState::new(data_dir.join("chat_secret.txt")));
-            app.manage(agent_state);
+            app.manage(agent_state.clone());
 
             let win_notify_state = Arc::new(WinNotifyState::new());
             app.manage(win_notify_state.clone());
@@ -742,6 +804,15 @@ pub fn run() {
                 webhook::activate_existing_instance();
                 std::process::exit(0);
             }
+
+            // 仅首实例启动内置助理 sidecar（Node 24 + apps/assistant 内核，127.0.0.1:19821）
+            let assistant_state =
+                assistant::start_managed(app.handle(), &settings_state, &agent_state);
+            app.manage(assistant_state.clone());
+            assistant::spawn_outbox_flusher(
+                assistant_state.dir.clone(),
+                assistant_state.base_url().to_string(),
+            );
 
             let init_status = query_status(&win_notify_state);
             if init_status.status == "allowed" {
@@ -828,6 +899,17 @@ pub fn run() {
                 });
             }
 
+            // Hide workspace window instead of closing it
+            if let Some(wwin) = app.get_webview_window("workspace") {
+                let wwin_c = wwin.clone();
+                wwin.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = wwin_c.hide();
+                    }
+                });
+            }
+
             // Build system tray menu (actions come from the active petpack)
             let menu = build_tray_menu(app.handle(), &pack_state.get_actions())?;
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -842,6 +924,8 @@ pub fn run() {
                             let _ = swin.show();
                             let _ = swin.set_focus();
                         }
+                    } else if id == "open_workspace" {
+                        let _ = assistant::open_workspace(app);
                     } else if id == "toggle_hide" {
                         toggle_visible(app);
                     } else if let Some(win) = app.get_webview_window("main") {
@@ -866,6 +950,7 @@ pub fn run() {
                 let mut was_inside = false;
                 let mut hidden_by_fullscreen = false;
                 let mut tick: u32 = 0;
+                let mut last_idle_secs: u64 = u64::MAX;
 
                 loop {
                     std::thread::sleep(Duration::from_millis(50));
@@ -888,6 +973,16 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.emit("pet-restored", ());
                             hidden_by_fullscreen = false;
+                        }
+                    }
+
+                    // 每 5 秒报一次系统空闲秒数：前端据此区分「在忙」与「不在座位」。
+                    // 变化不足 1 秒时不发，避免空闲期间刷屏。
+                    if tick.is_multiple_of(100) {
+                        let idle = window_ctrl::system_idle_secs();
+                        if last_idle_secs == u64::MAX || idle.abs_diff(last_idle_secs) >= 1 {
+                            last_idle_secs = idle;
+                            let _ = win.emit("system-idle", idle);
                         }
                     }
 
@@ -920,6 +1015,13 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<Arc<AssistantState>>() {
+                    assistant::stop(&state);
+                }
+            }
+        });
 }

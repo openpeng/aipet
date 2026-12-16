@@ -1,0 +1,28 @@
+{
+  "id": "hello",
+  "name": "示例：Hello 插件",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "engines": { "assistant": ">=0.1.0" },
+  "description": "宿主契约示例插件：注册一个动作、两个路由、事件订阅、定时回调与 UI 面板声明。",
+  "entry": "dist/index.mjs",
+  "permissions": ["store", "secrets", "events", "actions", "routes", "schedule", "ui-panel"],
+  "config": {
+    "type": "object",
+    "properties": {
+      "greeting": {
+        "type": "string",
+        "title": "问候语",
+        "description": "动作与 /hello 路由返回的问候文字",
+        "default": "你好，小金！"
+      }
+    }
+  },
+  "secrets": [
+    { "key": "HELLO_TOKEN", "label": "示例密钥（可选）", "description": "只写不读回；用于演示插件密钥隔离" }
+  ],
+  "contributes": {
+    "actions": ["hello.greet"],
+    "uiPanels": [{ "id": "hello-panel", "title": "Hello 示例面板" }]
+  }
+}

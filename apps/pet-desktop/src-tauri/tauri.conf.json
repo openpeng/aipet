@@ -34,6 +34,18 @@
         "decorations": true,
         "transparent": false,
         "visible": false
+      },
+      {
+        "label": "workspace",
+        "title": "小金工作台",
+        "url": "http://127.0.0.1:19821/",
+        "width": 1180,
+        "height": 780,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "visible": false,
+        "skipTaskbar": true
       }
     ],
     "security": {
@@ -43,6 +55,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/assistant/**/*"
+    ],
     "icon": [
       "icons/icon.png",
       "icons/icon.ico",

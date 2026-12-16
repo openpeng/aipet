@@ -1,0 +1,3 @@
+# 声明式 Webhook 通道（示例为空；用户可在工作台「通道」页添加）
+# 接一个 Webhook 源 = 在 channels 列表加一项（secret 用 ${ENV} 占位符，不写裸密钥）
+channels: []

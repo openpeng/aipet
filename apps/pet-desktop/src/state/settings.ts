@@ -53,11 +53,11 @@ export interface AppSettings {
   chatBaseUrl: string;
   /** 模型名 */
   chatModel: string;
-  /** 是否关联外部助理（aibotnote） */
+  /** 是否启用内置助理（随手记 / 问助理 / 打开工作台） */
   assistantEnabled: boolean;
-  /** 外部助理 API 根地址 */
+  /** 内置助理 API 根地址（默认 127.0.0.1:19821，由 sidecar 托管） */
   assistantUrl: string;
-  /** 外部助理 Web 看板地址 */
+  /** 助理工作台网页地址 */
   assistantWebUrl: string;
   rules: NotifyRule[];
   /** 定时提醒列表：到点走 pet-notify 通知链路 */
@@ -83,8 +83,8 @@ export const SETTINGS_FALLBACK: AppSettings = {
   chatBaseUrl: "https://api.deepseek.com/v1",
   chatModel: "deepseek-chat",
   assistantEnabled: false,
-  assistantUrl: "http://127.0.0.1:3456",
-  assistantWebUrl: "http://127.0.0.1:5173",
+  assistantUrl: "http://127.0.0.1:19821",
+  assistantWebUrl: "http://127.0.0.1:19821",
   rules: [],
   reminders: [
     { id: "rem_activity", enabled: false, intervalMin: 45, windowStart: "09:00", windowEnd: "21:00", message: "起来活动一下，伸个懒腰吧～", action: "03_开心" },

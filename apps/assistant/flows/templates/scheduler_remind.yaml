@@ -1,0 +1,26 @@
+# 定时器 → 本地提醒（scheduler Channel 触发 scheduler.message）
+id: scheduler_remind
+name: 定时器 → 本地提醒
+description: 定时器触发时用本地通知推送提醒（写本地通知文件/桌宠气泡）。
+category: 定时提醒
+variables:
+  - key: title
+    label: 提醒标题
+    type: string
+    default: 定时提醒
+flow:
+  id: scheduler_remind
+  name: 定时器 → 本地提醒
+  enabled: true
+  trigger:
+    source: scheduler
+    type: scheduler.message
+  guard:
+    mode: auto
+  steps:
+    - action: notify.push
+      approval: auto
+      params:
+        title: "{{var.title}}"
+        body: "{{event.payload.text}}"
+        via: local

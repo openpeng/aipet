@@ -1,0 +1,26 @@
+# 巡检超时 → 通知（WatchJob 框架）
+id: watch_timeout_notify
+name: 巡检超时 → 通知
+description: 巡检任务超时（watch.timeout）时推送通知，提示人工确认。
+category: 巡检
+variables:
+  - key: via
+    label: 推送通道（local=本地通知/桌宠 / 留空=默认提醒）
+    type: string
+    default: "local"
+flow:
+  id: watch_timeout_notify
+  name: 巡检超时 → 通知
+  enabled: true
+  trigger:
+    source: watch
+    type: watch.timeout
+  guard:
+    mode: auto
+  steps:
+    - action: notify.push
+      approval: auto
+      params:
+        title: 巡检超时，请人工确认
+        body: "{{event.payload.detail}}（{{event.payload.name}}，已轮询 {{event.payload.attempts}} 次）"
+        via: "{{var.via}}"

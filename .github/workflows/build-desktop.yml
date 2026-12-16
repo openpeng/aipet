@@ -14,7 +14,7 @@ permissions:
 
 env:
   PROJECT_DIR: apps/pet-desktop
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   build-windows:
@@ -43,6 +43,25 @@ jobs:
         working-directory: apps/pet-desktop
         run: npm ci
 
+      - name: 安装 pnpm（助理内核）
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+
+      - name: 安装助理内核依赖
+        working-directory: apps/assistant
+        run: pnpm install --frozen-lockfile
+
+      - name: 准备内置助理资源（server + web + Node 24 运行时）
+        working-directory: apps/pet-desktop
+        run: node scripts/prepare-assistant-resources.mjs
+
+      - name: 隐私门禁扫描
+        run: node scripts/privacy-scan.mjs
+        env:
+          PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST_TEXT }}
+          PRIVACY_ALLOWLIST_TEXT: ${{ secrets.PRIVACY_ALLOWLIST_TEXT }}
+
       - name: 构建 NSIS 安装包
         working-directory: apps/pet-desktop
         run: npm run tauri -- build --bundles nsis
@@ -55,6 +74,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           # Tauri 2 无 portable bundle 目标：直接取 NSIS 构建产出的 exe + dll
           Get-ChildItem -Path $release -File | Where-Object { $_.Extension -in @('.exe', '.dll') } | Copy-Item -Destination $stage
+          # 便携版需要一并携带内置助理资源（server.mjs + web + Node 运行时）
+          Copy-Item -Recurse -Force "apps/pet-desktop/src-tauri/resources" (Join-Path $stage "resources")
           if (-not (Get-ChildItem -Path $stage -Filter '*.exe')) { throw "未找到 release 可执行文件" }
           New-Item -ItemType Directory -Force -Path "artifacts/portable" | Out-Null
           Compress-Archive -Path $stage -DestinationPath "artifacts/portable/XiaojinPet-portable.zip" -CompressionLevel Optimal
@@ -96,8 +117,10 @@ jobs:
         include:
           - arch: aarch64-apple-darwin
             label: Apple Silicon
+            node_arch: arm64
           - arch: x86_64-apple-darwin
             label: Intel
+            node_arch: x64
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -106,6 +129,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+          architecture: ${{ matrix.node_arch }}
           cache: npm
           cache-dependency-path: apps/pet-desktop/package-lock.json
 
@@ -123,6 +147,19 @@ jobs:
       - name: 安装前端依赖
         working-directory: apps/pet-desktop
         run: npm ci
+
+      - name: 安装 pnpm（助理内核）
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+
+      - name: 安装助理内核依赖
+        working-directory: apps/assistant
+        run: pnpm install --frozen-lockfile
+
+      - name: 准备内置助理资源（server + web + Node 运行时）
+        working-directory: apps/pet-desktop
+        run: node scripts/prepare-assistant-resources.mjs
 
       - name: 构建 DMG 安装包
         working-directory: apps/pet-desktop

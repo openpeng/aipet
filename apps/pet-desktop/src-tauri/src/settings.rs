@@ -104,11 +104,30 @@ fn default_chat_model() -> String {
 }
 
 fn default_assistant_url() -> String {
-    "http://127.0.0.1:3456".to_string()
+    "http://127.0.0.1:19821".to_string()
 }
 
 fn default_assistant_web_url() -> String {
-    "http://127.0.0.1:5173".to_string()
+    "http://127.0.0.1:19821".to_string()
+}
+
+/// 旧版「外部助理」默认值迁移：3456→19821、5173→19821。返回是否有改动。
+fn migrate_legacy_assistant_urls(cfg: &mut AppSettings) -> bool {
+    let mut changed = false;
+    if cfg.assistant_url.trim().trim_end_matches('/') == "http://127.0.0.1:3456" {
+        cfg.assistant_url = default_assistant_url();
+        changed = true;
+    }
+    if cfg
+        .assistant_web_url
+        .trim()
+        .trim_end_matches('/')
+        == "http://127.0.0.1:5173"
+    {
+        cfg.assistant_web_url = default_assistant_web_url();
+        changed = true;
+    }
+    changed
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,13 +183,13 @@ pub struct AppSettings {
     /// 模型名
     #[serde(default = "default_chat_model")]
     pub chat_model: String,
-    /// 是否启用关联外部助理（aibotnote）
+    /// 是否启用内置助理（桌宠侧随手记 / 问助理 / 打开工作台）
     #[serde(default)]
     pub assistant_enabled: bool,
-    /// 外部助理 API 根地址
+    /// 内置助理 API 根地址（默认 127.0.0.1:19821，由 sidecar 托管）
     #[serde(default = "default_assistant_url")]
     pub assistant_url: String,
-    /// 外部助理看板网页地址
+    /// 助理工作台网页地址（默认同 sidecar 的静态托管入口）
     #[serde(default = "default_assistant_web_url")]
     pub assistant_web_url: String,
     pub rules: Vec<NotifyRule>,
@@ -251,10 +270,19 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn load(path: PathBuf) -> Self {
-        let loaded = fs::read_to_string(&path)
+        let mut loaded = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
             .unwrap_or_default();
+        // 旧版本默认值（独立 aibotnote 的 3456 / 5173）迁移到内置 sidecar 的 19821
+        if migrate_legacy_assistant_urls(&mut loaded) {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&loaded) {
+                let _ = fs::write(&path, json);
+            }
+        }
         Self {
             path,
             inner: Mutex::new(loaded),
@@ -474,5 +502,21 @@ mod tests {
             assert!(!r.message.trim().is_empty());
             assert!(!r.action.is_empty());
         }
+    }
+
+    #[test]
+    fn legacy_assistant_urls_migrate_to_builtin_sidecar() {
+        let mut cfg = AppSettings::default();
+        cfg.assistant_url = "http://127.0.0.1:3456".into();
+        cfg.assistant_web_url = "http://127.0.0.1:5173".into();
+        assert!(migrate_legacy_assistant_urls(&mut cfg));
+        assert_eq!(cfg.assistant_url, "http://127.0.0.1:19821");
+        assert_eq!(cfg.assistant_web_url, "http://127.0.0.1:19821");
+        // 迁移幂等；自定义地址不被改写
+        assert!(!migrate_legacy_assistant_urls(&mut cfg));
+        cfg.assistant_url = "http://127.0.0.1:19999".into();
+        cfg.assistant_web_url = "http://127.0.0.1:8888".into();
+        assert!(!migrate_legacy_assistant_urls(&mut cfg));
+        assert_eq!(cfg.assistant_url, "http://127.0.0.1:19999");
     }
 }

@@ -1,0 +1,38 @@
+# 事件 → 通知（通用模板：任一事件触发时推送通知）
+id: event_to_notify
+name: 事件 → 通知
+description: 任一事件触发时推送通知（via=local 走本地通知/桌宠）。适用于「XX 发生时提醒我」。
+category: 通知
+variables:
+  - key: source
+    label: 事件来源
+    type: string
+    default: scheduler
+  - key: type
+    label: 事件类型
+    type: string
+    default: scheduler.message
+  - key: title
+    label: 通知标题
+    type: string
+    default: 事件通知
+  - key: via
+    label: 推送通道（local=本地通知/桌宠 / 留空=默认提醒）
+    type: string
+    default: "local"
+flow:
+  id: event_to_notify
+  name: 事件 → 通知
+  enabled: true
+  trigger:
+    source: "{{var.source}}"
+    type: "{{var.type}}"
+  guard:
+    mode: auto
+  steps:
+    - action: notify.push
+      approval: auto
+      params:
+        title: "{{var.title}}"
+        body: "{{event.summary}}"
+        via: "{{var.via}}"

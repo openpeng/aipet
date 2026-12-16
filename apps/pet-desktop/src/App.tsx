@@ -10,6 +10,21 @@ import {
   PetManifest,
 } from "./state/petMachine";
 import { AppSettings, Reminder, formatClock, isQuietNow, parseClock } from "./state/settings";
+import {
+  IconChat,
+  IconCheckSquare,
+  IconHeadphones,
+  IconInbox,
+  IconLamp,
+  IconMore,
+  IconNote,
+  IconPin,
+  IconSettings,
+  IconSparkles,
+  IconTimer,
+  IconVolume,
+  IconVolumeOff,
+} from "./components/PetIcons";
 
 interface BubbleAction {
   label: string;
@@ -43,6 +58,13 @@ interface TodoItem {
   text: string;
   done: boolean;
   day: string;
+}
+
+interface FloatingParticle {
+  id: number;
+  symbol: string;
+  tone: "warm" | "angry" | "star";
+  offsetX: number;
 }
 
 const TODOS_STORAGE_KEY = "xiaojin.todos.v1";
@@ -257,6 +279,80 @@ const DOUBLE_LINES = [
   "已经陪你很久啦，伸个懒腰吧",
 ];
 
+/**
+ * 空闲独白：按「时段 + L2 状态」挑一句，让待机从「随机动画」变成「偶尔嘀咕」。
+ * 台词池刻意短、不带数字、不追问——像有人在旁边，而不是在提醒你。
+ */
+const IDLE_LINES: Array<{ tags: string[]; lines: string[] }> = [
+  {
+    tags: ["morning"],
+    lines: ["早上好呀", "今天也慢慢来", "先喝口水再开工吧"],
+  },
+  {
+    tags: ["noon"],
+    lines: ["到饭点了，去吃点吧", "干饭时间到～", "先吃饭，代码不会跑"],
+  },
+  {
+    tags: ["afternoon"],
+    lines: ["下午有点困吧", "要不要伸个懒腰", "我在这儿陪你呢"],
+  },
+  {
+    tags: ["evening"],
+    lines: ["今天也辛苦啦", "快收工了，撑一下", "剩下的明天再说"],
+  },
+  {
+    tags: ["night"],
+    lines: ["夜深了，早点睡吧", "我有点困了…", "别熬太晚呀"],
+  },
+  {
+    tags: ["tired"],
+    lines: ["唔…我有点累了", "让我趴一会儿", "眼睛有点睁不开"],
+  },
+  {
+    tags: ["sad"],
+    lines: ["感觉不太顺利呀", "别太勉强自己", "我就在这儿"],
+  },
+  {
+    tags: ["clingy"],
+    lines: ["在忙吗？", "理我一下嘛", "我一直在看着你哦"],
+  },
+  {
+    tags: ["neutral"],
+    lines: ["在呢", "嗯…", "我陪着你", "今天怎么样？"],
+  },
+];
+
+/** 按当前时段与状态挑一句独白；返回 null 表示这次不说话 */
+function pickIdleLine(stats: PetStats, now = new Date()): string | null {
+  const hour = now.getHours();
+  const tags: string[] = [];
+  if (hour >= 5 && hour < 11) tags.push("morning");
+  else if (hour >= 11 && hour < 14) tags.push("noon");
+  else if (hour >= 14 && hour < 18) tags.push("afternoon");
+  else if (hour >= 18 && hour < 22) tags.push("evening");
+  else tags.push("night");
+
+  if (stats.energy < 30) tags.unshift("tired");
+  if (stats.mood < 40) tags.unshift("sad");
+  if (stats.clingy > 65) tags.unshift("clingy");
+
+  for (const tag of [...tags, "neutral"]) {
+    const bucket = IDLE_LINES.find((b) => b.tags.includes(tag));
+    if (bucket) return randomOf(bucket.lines);
+  }
+  return null;
+}
+
+/** 时段问候：用户离开后回来时的一句话 */
+function pickWelcomeBackLine(now = new Date()): string {
+  const hour = now.getHours();
+  if (hour >= 23 || hour < 5) return "这么晚还在呀";
+  if (hour >= 5 && hour < 11) return "早上好，你回来啦";
+  if (hour >= 11 && hour < 14) return "回来啦，吃点东西吧";
+  if (hour >= 14 && hour < 18) return "你回来啦～";
+  return "回来啦，今天辛苦了";
+}
+
 const randomOf = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
 
 function playChime() {
@@ -335,17 +431,23 @@ export default function App() {
   const [ambientOn, setAmbientOn] = useState<boolean>(false);
   const [bouncing, setBouncing] = useState<boolean>(false);
   const [petHidden, setPetHidden] = useState<boolean>(false);
+  const [moreOpen, setMoreOpen] = useState<boolean>(false);
+  const [barVisible, setBarVisible] = useState<boolean>(false);
+  const [particles, setParticles] = useState<FloatingParticle[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const quickBarRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   const pomoRef = useRef<HTMLDivElement | null>(null);
   const inboxRef = useRef<HTMLDivElement | null>(null);
   const todoRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const bounceTimerRef = useRef<number | undefined>(undefined);
+  const barHideTimerRef = useRef<number | undefined>(undefined);
+  const particleIdRef = useRef<number>(1);
 
   const bubble = bubbleQueue[0] ?? null;
   const unread = useMemo(() => inbox.filter((item) => !item.read).length, [inbox]);
@@ -417,6 +519,22 @@ export default function App() {
   const faceSignRef = useRef<number>(0);
   const bubbleIdRef = useRef<number>(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** 系统空闲秒数（来自 Rust 的 system-idle 事件）：0 = 你正在操作电脑 */
+  const systemIdleRef = useRef<number>(0);
+  /** 独白预算：防止「陪伴」变成「刷屏」 */
+  const idleTalkRef = useRef<{ lastAt: number; hourKey: string; hourCount: number; dayKey: string; dayCount: number }>({
+    lastAt: 0,
+    hourKey: "",
+    hourCount: 0,
+    dayKey: "",
+    dayCount: 0,
+  });
+  /** 用户离开后回来：只在真正离开过（≥5 分钟无输入）时欢迎一次 */
+  const awaySinceRef = useRef<number>(0);
+  const lastWelcomeRef = useRef<number>(0);
+  /** 连续在座时长（用于久坐提醒） */
+  const activeSinceRef = useRef<number>(0);
+  const lastStandRef = useRef<number>(0);
 
   // 事件监听里需要读取的最新值
   const settingsRef = useRef<AppSettings | null>(null);
@@ -623,12 +741,12 @@ export default function App() {
     [playStateAudio]
   );
 
-  /** 投递随手记到外部助理（aibotnote /api/records） */
+  /** 投递随手记到内置助理（/api/pet/input：先落库 202，再轮询抽取结果） */
   const sendNoteToAssistant = useCallback(
     async (raw: string) => {
       const s = settingsRef.current;
       if (!s?.assistantEnabled || !s.assistantUrl?.trim()) {
-        say("请先在设置里开启外部助理联动～", 3600);
+        say("请先在设置里开启内置助理～", 3600);
         return;
       }
       try {
@@ -636,26 +754,65 @@ export default function App() {
           baseUrl: s.assistantUrl,
           content: raw,
         });
-        let detail = "";
+        let parsed: Record<string, unknown> = {};
         try {
-          const parsed = JSON.parse(resText) as {
-            calendarEventId?: string | null;
-            tapdQueueId?: string | null;
-            createdFocusId?: string | null;
-            updatedFocusId?: string | null;
-          };
-          const extracted: string[] = [];
-          if (parsed.calendarEventId) extracted.push("日程");
-          if (parsed.tapdQueueId) extracted.push("TAPD草稿");
-          if (parsed.createdFocusId || parsed.updatedFocusId) extracted.push("关注事项");
-          if (extracted.length > 0) {
-            detail = `还顺便提取了${extracted.join("、")}～`;
-          }
+          parsed = JSON.parse(resText) as Record<string, unknown>;
         } catch {
-          // 忽略非 JSON 或无附加字段
+          // ignore non-JSON
         }
-        playAction("03_开心", 2600);
-        say(detail ? `记好啦，${detail}` : "记好啦，已同步给助理！", 4200);
+        if (parsed.queued) {
+          playAction("04_挨打", 2400);
+          say("助理暂时离线，这条已暂存，恢复后自动送达～", 4600);
+          return;
+        }
+        const requestId =
+          typeof parsed.requestId === "string" ? parsed.requestId : "";
+        playAction("03_开心", 2200);
+        say("记好啦，正在整理…", 3200);
+        if (!requestId) return;
+
+        // 轮询异步抽取结果（最多约 16 秒）
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 800));
+          try {
+            const resultText = await invoke<string>("assistant_input_result", {
+              baseUrl: s.assistantUrl,
+              requestId,
+            });
+            const result = JSON.parse(resultText) as {
+              status?: string;
+              error?: string;
+              outcome?: {
+                calendarEventId?: string | null;
+                createdFocusId?: string | null;
+                updatedFocusId?: string | null;
+                record?: { summary?: string | null };
+              };
+            };
+            if (result.status === "pending") continue;
+            if (result.status === "failed") {
+              playAction("04_挨打", 2400);
+              say(
+                `记下了，但整理没成功：${(result.error || "未知原因").slice(0, 60)}`,
+                5200
+              );
+              return;
+            }
+            const extracted: string[] = [];
+            if (result.outcome?.calendarEventId) extracted.push("日程");
+            if (result.outcome?.createdFocusId || result.outcome?.updatedFocusId)
+              extracted.push("关注事项");
+            if (extracted.length > 0) {
+              playAction("03_开心", 2400);
+              say(`还顺便提取了${extracted.join("、")}～`, 4200);
+            } else if (result.outcome?.record?.summary) {
+              say(`已整理：${String(result.outcome.record.summary).slice(0, 40)}`, 4200);
+            }
+            return;
+          } catch {
+            // 网络抖动：继续轮询
+          }
+        }
       } catch (err) {
         const msg = String(err);
         console.warn("assistant_send_note failed:", msg);
@@ -784,6 +941,30 @@ export default function App() {
       setBouncing(true);
       bounceTimerRef.current = window.setTimeout(() => setBouncing(false), 380);
     });
+  }, []);
+
+  const spawnParticle = useCallback(
+    (symbol: string, tone: FloatingParticle["tone"] = "warm") => {
+      const id = particleIdRef.current++;
+      const offsetX = Math.round((Math.random() - 0.5) * 38);
+      setParticles((prev) => [...prev.slice(-4), { id, symbol, tone, offsetX }]);
+      window.setTimeout(() => {
+        setParticles((prev) => prev.filter((p) => p.id !== id));
+      }, 900);
+    },
+    []
+  );
+
+  const keepBarVisible = useCallback(() => {
+    window.clearTimeout(barHideTimerRef.current);
+    setBarVisible(true);
+  }, []);
+
+  const scheduleBarHide = useCallback(() => {
+    window.clearTimeout(barHideTimerRef.current);
+    barHideTimerRef.current = window.setTimeout(() => {
+      setBarVisible(false);
+    }, 420);
   }, []);
 
   // 持久化微待办
@@ -1150,32 +1331,101 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [patrolEnabled]);
 
-  // 空闲自主行为：白天随机小动作，夜里自动睡觉
+  // 空闲自主行为：白天随机小动作 + 偶尔独白，夜里自动睡觉。
+  // 判据有两层：systemIdleRef（键鼠）决定「你在不在」，lastInteractRef（碰宠物）只决定「要不要换个花样」。
   useEffect(() => {
     if (!settings?.idleEnabled) return;
     const idleMs = Math.max(30, settings.idleAfterSec) * 1000;
 
+    /** 独白预算：工作时段 10~20 分钟一句，每小时 ≤3 句、每天 ≤20 句 */
+    const canTalk = (now: number): boolean => {
+      const b = idleTalkRef.current;
+      const d = new Date(now);
+      const hourKey = `${dayKey(d)}-${d.getHours()}`;
+      const today = dayKey(d);
+      if (b.hourKey !== hourKey) {
+        b.hourKey = hourKey;
+        b.hourCount = 0;
+      }
+      if (b.dayKey !== today) {
+        b.dayKey = today;
+        b.dayCount = 0;
+      }
+      if (b.hourCount >= 3 || b.dayCount >= 20) return false;
+      if (now - b.lastAt < 10 * 60 * 1000) return false;
+      return true;
+    };
+
+    const commitTalk = (now: number) => {
+      const b = idleTalkRef.current;
+      b.lastAt = now;
+      b.hourCount += 1;
+      b.dayCount += 1;
+    };
+
     const tick = () => {
       if (pressRef.current || draggingRef.current) return;
       if (bubbleQueue.length > 0 || menuOpen || inboxOpen || patrolRef.current) return;
-      if (pomoSec !== null) return;
       if (currentAction !== "00_待机") return;
-      if (Date.now() - lastInteractRef.current < idleMs) return;
+      if (hiddenRef.current) return;
+      if (isQuietNow(settingsRef.current)) return;
 
+      const now = Date.now();
+      const systemIdle = systemIdleRef.current;
+      const sinceTouch = now - lastInteractRef.current;
+      const away = systemIdle >= 300; // ≥5 分钟无键鼠输入 = 离开座位
+      const busy = !away && systemIdle < 60; // 一分钟内还在敲 = 在忙
+
+      // 番茄钟：专注时不打扰，只做极低频的静默陪伴（伸懒腰 / 深呼吸）
+      if (pomoSec !== null) {
+        if (sinceTouch < idleMs) return;
+        if (now - lastIdlePlayRef.current < 5 * 60 * 1000) return;
+        const pool = ["01_吃饭", "03_开心", "06_我是最牛的AI"].filter(
+          (a) => manifestRef.current?.states[a]
+        );
+        if (pool.length === 0) return;
+        lastIdlePlayRef.current = now;
+        playAction(randomOf(pool), 4200, { silent: true });
+        return;
+      }
+
+      // 在忙：只在碰宠物后的一小段时间内允许「自己玩」，且绝不说话
+      if (busy) {
+        if (sinceTouch < idleMs) return;
+        if (now - lastIdlePlayRef.current < 90 * 1000) return;
+        lastIdlePlayRef.current = now;
+        const s = decayStats(statsRef.current);
+        const pool = s.energy < 30 ? ["02_睡觉"] : ["01_吃饭", "00_待机"];
+        const available = pool.filter((a) => manifestRef.current?.states[a]);
+        if (available.length === 0) return;
+        playAction(randomOf(available), 5000 + Math.random() * 4000, { silent: true });
+        return;
+      }
+
+      // 离开座位：自己睡 / 发呆，不做表演动作，避免回来时看到诡异的定格
+      if (away) {
+        if (now - lastIdlePlayRef.current < 3 * 60 * 1000) return;
+        if (settings.nightSleep || systemIdle >= 600) {
+          lastIdlePlayRef.current = now;
+          playAction("02_睡觉", 600000, { silent: true });
+        }
+        return;
+      }
+
+      // 在座但没在动（思考 / 看文档）：这才是「陪伴」的主场
+      if (sinceTouch < idleMs) return;
+      if (now - lastIdlePlayRef.current < 25 * 1000) return;
+
+      const s = decayStats(statsRef.current);
       const hour = new Date().getHours();
       const night = settings.nightSleep && (hour >= 23 || hour < 7);
       if (night) {
-        if (Date.now() - lastIdlePlayRef.current < 60000) return;
-        lastIdlePlayRef.current = Date.now();
+        if (now - lastIdlePlayRef.current < 60 * 1000) return;
+        lastIdlePlayRef.current = now;
         playAction("02_睡觉", 600000, { silent: true });
         return;
       }
 
-      if (Date.now() - lastIdlePlayRef.current < 25000) return;
-      if (Math.random() < 0.35) return;
-
-      // L2 状态影响自主行为：累了多睡，心情差少闹，粘人时更爱表现
-      const s = decayStats(statsRef.current);
       const pool: string[] = [];
       if (s.energy < 25) {
         pool.push("02_睡觉", "02_睡觉", "02_睡觉");
@@ -1189,10 +1439,21 @@ export default function App() {
 
       const available = pool.filter((a) => manifestRef.current?.states[a]);
       if (available.length === 0) return;
-      lastIdlePlayRef.current = Date.now();
+      lastIdlePlayRef.current = now;
       persistStats((st) => {
         st.energy = clamp(st.energy - 1.5, 0, 100);
       });
+
+      // 让动作开口：只在「在座但没动」这一档说话，其余档一律静默
+      if (canTalk(now) && Math.random() < 0.6) {
+        const line = pickIdleLine(s);
+        if (line) {
+          commitTalk(now);
+          playAction(randomOf(available), 5200, { silent: true });
+          say(line, 4200);
+          return;
+        }
+      }
       playAction(randomOf(available), 5000 + Math.random() * 4000, { silent: true });
     };
 
@@ -1207,7 +1468,38 @@ export default function App() {
     currentAction,
     playAction,
     persistStats,
+    say,
   ]);
+
+  // 久坐提醒：连续在座 ≥50 分钟且没离开，走现有通知链路提醒一次（每小时 ≤1 次）
+  useEffect(() => {
+    if (!settings?.idleEnabled) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      if (hiddenRef.current || isQuietNow(settingsRef.current)) return;
+      // 一分钟没输入就不算在座，计时清零；有输入才重新起算
+      if (systemIdleRef.current >= 60) {
+        activeSinceRef.current = 0;
+        return;
+      }
+      if (!activeSinceRef.current) {
+        activeSinceRef.current = now;
+        return;
+      }
+      if (now - activeSinceRef.current < 50 * 60 * 1000) return;
+      if (now - lastStandRef.current < 60 * 60 * 1000) return;
+      lastStandRef.current = now;
+      activeSinceRef.current = now; // 从提醒时刻重新计时，避免连环触发
+      handleNotify({
+        title: "起来动一动",
+        body: "已经坐了一个小时啦，站起来走走再回来吧。",
+        action: "03_开心",
+        durationMs: 6000,
+        source: "idle",
+      });
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [settings, handleNotify]);
 
   // 定时提醒：进入生效时段后按间隔重复触发，复用 handleNotify（勿扰 / 隐身自动只入收件箱）
   useEffect(() => {
@@ -1266,7 +1558,11 @@ export default function App() {
       const hour = now.getHours();
       const today = dayKey(now);
       const s = decayStats(statsRef.current);
-      const idleFor = Date.now() - lastInteractRef.current;
+      // 「收工」看的是你离开座位（系统空闲），而不是多久没碰宠物
+      const idleFor = Math.max(
+        Date.now() - lastInteractRef.current,
+        systemIdleRef.current * 1000
+      );
 
       if (s.lastNight !== today && (hour >= 23 || hour < 5)) {
         persistStats((st) => {
@@ -1293,8 +1589,7 @@ export default function App() {
         return;
       }
 
-      if (hour >= 18 && hour < 21 && s.lastWrap !== today && idleFor > 5 * 60000) {
-        persistStats((st) => {
+      if (hour >= 18 && hour < 21 && s.lastWrap !== today && idleFor > 5 * 60000) {        persistStats((st) => {
           st.lastWrap = today;
         });
         enqueueBubble({
@@ -1389,6 +1684,58 @@ export default function App() {
     }
   }, []);
 
+  // 系统空闲：Rust 每 5s 报一次「距上次键鼠输入过了多久」。
+  // 这是「在忙 / 不在座位」的唯一判据，比「多久没碰桌宠」准得多。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<number>("system-idle", (event) => {
+      const idle = Number(event.payload) || 0;
+      const prev = systemIdleRef.current;
+      systemIdleRef.current = idle;
+      const now = Date.now();
+      const AWAY_SECS = 300; // ≥5 分钟无输入 = 离开座位
+      const BACK_GRACE = 30; // 回来后 30s 内不说话，别在刚坐下时砸一句
+
+      if (idle >= AWAY_SECS) {
+        // idle 是「距上次键鼠输入的秒数」，据此反推最后活跃时刻，
+        // 这样离开时长 = now - awaySince，不会因为轮询间隔而低估。
+        if (prev < AWAY_SECS) awaySinceRef.current = now - idle * 1000;
+        activeSinceRef.current = 0;
+        return;
+      }
+
+      // 回到座位
+      const wasAway = prev >= AWAY_SECS;
+      if (wasAway) {
+        const awayMs = awaySinceRef.current ? now - awaySinceRef.current : 0;
+        awaySinceRef.current = 0;
+        activeSinceRef.current = now;
+        if (
+          awayMs >= AWAY_SECS * 1000 &&
+          !hiddenRef.current &&
+          !isQuietNow(settingsRef.current) &&
+          now - lastWelcomeRef.current > 30 * 60 * 1000
+        ) {
+          lastWelcomeRef.current = now;
+          window.setTimeout(() => {
+            if (hiddenRef.current) return;
+            say(pickWelcomeBackLine(), 4200);
+            playAction("03_开心", 2600, { silent: true });
+            spawnParticle("♥", "warm");
+          }, BACK_GRACE * 1000);
+        }
+        return;
+      }
+
+      if (!activeSinceRef.current) activeSinceRef.current = now;
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [say, playAction, spawnParticle]);
+
   // Global cursor polling from Rust: 像素级穿透 + 跟随朝向 + 摸头反应
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -1410,6 +1757,7 @@ export default function App() {
           hitRect(bubbleRef.current) ||
           hitRect(quickBarRef.current) ||
           hitRect(menuRef.current) ||
+          hitRect(moreRef.current) ||
           hitRect(pomoRef.current) ||
           hitRect(inboxRef.current) ||
           hitRect(todoRef.current) ||
@@ -1432,14 +1780,23 @@ export default function App() {
         }
 
         const follow = settingsRef.current?.followCursor;
-        if (follow && overPet && canvasRef.current) {
+        if (follow && canvasRef.current) {
+          // 不必先压到角色像素上：鼠标进入窗口或靠近边缘就转过来看你，
+          // 「它注意到我」的暗示最强，代价几乎为零。
           const rect = canvasRef.current.getBoundingClientRect();
-          const dx = lx - (rect.left + rect.width / 2);
-          if (Math.abs(dx) > 24) {
-            const sign = dx < 0 ? -1 : 1;
-            if (faceSignRef.current !== sign) {
-              faceSignRef.current = sign;
-              setFacingLeft(sign < 0);
+          const nearEdge =
+            lx >= rect.left - 120 &&
+            lx <= rect.right + 120 &&
+            ly >= rect.top - 120 &&
+            ly <= rect.bottom + 120;
+          if (overPet || nearEdge) {
+            const dx = lx - (rect.left + rect.width / 2);
+            if (Math.abs(dx) > 24) {
+              const sign = dx < 0 ? -1 : 1;
+              if (faceSignRef.current !== sign) {
+                faceSignRef.current = sign;
+                setFacingLeft(sign < 0);
+              }
             }
           }
         }
@@ -1458,7 +1815,14 @@ export default function App() {
             s.clingy = clamp(s.clingy + 4, 0, 100);
           });
           playAction("03_开心", 1800, { silent: true });
+          spawnParticle("♥", "warm");
         }
+      }
+
+      if (uiHit || overPet) {
+        keepBarVisible();
+      } else {
+        scheduleBarHide();
       }
 
       const shouldIgnore = !(uiHit || overPet);
@@ -1533,9 +1897,11 @@ export default function App() {
 
     if (streak.count >= 4) {
       playAction("05_生气", 2600);
+      spawnParticle("💢", "angry");
       say("再戳我就生气了！", 3000);
     } else if (streak.count === 3) {
       playAction("04_挨打", 2200);
+      spawnParticle("…", "angry");
       say("别戳啦…", 2600);
     } else if (streak.count === 2) {
       if (settingsRef.current?.chatEnabled || settingsRef.current?.assistantEnabled) {
@@ -1545,6 +1911,7 @@ export default function App() {
         window.setTimeout(() => chatInputRef.current?.focus(), 0);
       } else {
         playAction("06_我是最牛的AI", 3400);
+        spawnParticle("✦", "star");
         say(randomOf(DOUBLE_LINES), 4200);
       }
     } else if (mood < 35) {
@@ -1552,6 +1919,7 @@ export default function App() {
       say("唔…想安静一会儿。", 2600);
     } else {
       playAction("03_开心", 1600);
+      spawnParticle("✦", "warm");
       if (Math.random() < 0.4) say(randomOf(SINGLE_LINES), 2200);
     }
   };
@@ -1612,7 +1980,11 @@ export default function App() {
   );
 
   return (
-    <div className="pet-root">
+    <div
+      className="pet-root"
+      onMouseEnter={keepBarVisible}
+      onMouseLeave={scheduleBarHide}
+    >
       {bubble && (
         <div
           ref={bubbleRef}
@@ -1674,7 +2046,7 @@ export default function App() {
                 window.setTimeout(() => chatInputRef.current?.focus(), 0);
               }}
             >
-              {chatMode === "chat" ? "💬" : "📝"}
+              {chatMode === "chat" ? <IconChat size={13} /> : <IconNote size={13} />}
             </button>
           )}
           <input
@@ -1722,7 +2094,7 @@ export default function App() {
               setAmbientOn((v) => !v);
             }}
           >
-            {ambientOn ? "🎧" : "🔈"}
+            {ambientOn ? <IconHeadphones size={12} /> : <IconVolumeOff size={12} />}
           </button>
         </div>
       )}
@@ -1734,11 +2106,31 @@ export default function App() {
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
         onPointerLeave={handleStagePointerLeave}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMoreOpen((o) => !o);
+          setMenuOpen(false);
+          setInboxOpen(false);
+          setTodoOpen(false);
+        }}
       >
         <canvas ref={canvasRef} className="pet-canvas" width={340} height={340} />
+        {particles.length > 0 && (
+          <div className="particle-layer">
+            {particles.map((pt) => (
+              <span
+                key={pt.id}
+                className={`pet-particle ${pt.tone}`}
+                style={{ marginLeft: pt.offsetX }}
+              >
+                {pt.symbol}
+              </span>
+            ))}
+          </div>
+        )}
         {pomoSec !== null && (
           <div className="stage-prop" title="专注伴灯">
-            🕯️
+            <IconLamp size={17} />
           </div>
         )}
       </div>
@@ -1902,6 +2294,7 @@ export default function App() {
                             s.mood = clamp(s.mood + 3, 0, 100);
                           });
                           playAction("03_开心", 2400);
+                          spawnParticle("★", "star");
                           say("太棒了，搞定一件！", 2600);
                         }
                       }}
@@ -1922,18 +2315,106 @@ export default function App() {
         </div>
       )}
 
-      <div ref={quickBarRef} className="quick-bar">
-        {pinnedActions.map((item) => (
-          <button
-            key={item.id}
-            className={currentAction === item.id ? "active" : ""}
-            onClick={() => selectAction(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-        <button className={menuOpen ? "active" : ""} onClick={() => setMenuOpen((o) => !o)}>
-          动作 ▾
+      {moreOpen && (
+        <div ref={moreRef} className="more-popover">
+          <div className="mini-stats">
+            <div className="mini-stat">
+              <span>心情</span>
+              <div className="mini-bar">
+                <div className="mini-bar-fill" style={{ width: `${Math.round(decayStats(statsRef.current).mood)}%` }} />
+              </div>
+            </div>
+            <div className="mini-stat">
+              <span>精力</span>
+              <div className="mini-bar">
+                <div className="mini-bar-fill energy" style={{ width: `${Math.round(decayStats(statsRef.current).energy)}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {pinnedActions.length > 0 && (
+            <div className="more-section">
+              <div className="more-label">常用动作</div>
+              <div className="more-chips">
+                {pinnedActions.map((item) => (
+                  <button
+                    key={item.id}
+                    className={currentAction === item.id ? "more-chip active" : "more-chip"}
+                    onClick={() => {
+                      selectAction(item.id);
+                      setMoreOpen(false);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="more-actions">
+            <button
+              onClick={() => {
+                setMoreOpen(false);
+                invoke<boolean>("snap_to_active_window")
+                  .then((ok) => {
+                    if (ok) {
+                      triggerBounce();
+                      playAction("03_开心", 1800);
+                      spawnParticle("✦", "warm");
+                      say("蹲好啦～", 1800);
+                    } else {
+                      say("当前没有可贴靠的窗口～", 2000);
+                    }
+                  })
+                  .catch(() => {});
+              }}
+            >
+              <IconPin size={13} />
+              <span>贴靠当前窗口</span>
+            </button>
+            <button
+              onClick={() => {
+                const next = !muted;
+                setMuted(next);
+                patchSettings({ muted: next });
+              }}
+            >
+              {muted ? <IconVolumeOff size={13} /> : <IconVolume size={13} />}
+              <span>{muted ? "取消静音" : "静音模式"}</span>
+            </button>
+            <button
+              onClick={() => {
+                setMoreOpen(false);
+                invoke("open_settings_window").catch(() => {});
+              }}
+            >
+              <IconSettings size={13} />
+              <span>打开设置</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        ref={quickBarRef}
+        className={
+          barVisible || menuOpen || inboxOpen || todoOpen || moreOpen || chatOpen
+            ? "quick-bar visible"
+            : "quick-bar"
+        }
+      >
+        <button
+          className={menuOpen ? "active" : ""}
+          title="动作库"
+          onClick={() => {
+            setMenuOpen((o) => !o);
+            setInboxOpen(false);
+            setTodoOpen(false);
+            setMoreOpen(false);
+          }}
+        >
+          <IconSparkles size={14} />
         </button>
         <button
           className={inboxOpen || unread > 0 ? "active" : ""}
@@ -1941,16 +2422,21 @@ export default function App() {
           onClick={() => {
             setInboxOpen((o) => !o);
             setMenuOpen(false);
+            setTodoOpen(false);
+            setMoreOpen(false);
           }}
         >
-          📬{unread > 0 ? ` ${unread > 9 ? "9+" : unread}` : ""}
+          <span className="icon-badge-wrap">
+            <IconInbox size={14} />
+            {unread > 0 && <span className="icon-badge">{unread > 9 ? "9+" : unread}</span>}
+          </span>
         </button>
         <button
           className={pomoSec !== null ? "active" : ""}
           title={pomoSec !== null ? "取消番茄钟" : "开启 25 分钟番茄钟"}
           onClick={() => (pomoEndsAt ? cancelPomodoro() : startPomodoro())}
         >
-          🍅
+          <IconTimer size={14} />
         </button>
         <button
           className={todoOpen ? "active" : ""}
@@ -1959,59 +2445,45 @@ export default function App() {
             setTodoOpen((o) => !o);
             setInboxOpen(false);
             setMenuOpen(false);
+            setMoreOpen(false);
           }}
         >
-          ✅
-        </button>
-        <button
-          title="贴到当前活动窗口顶部"
-          onClick={() => {
-            invoke<boolean>("snap_to_active_window")
-              .then((ok) => {
-                if (ok) {
-                  triggerBounce();
-                  playAction("03_开心", 1800);
-                  say("蹲好啦～", 1800);
-                } else {
-                  say("当前没有可贴靠的窗口～", 2000);
-                }
-              })
-              .catch(() => {});
-          }}
-        >
-          🧲
+          <span className="icon-badge-wrap">
+            <IconCheckSquare size={14} />
+            {todos.some((t) => !t.done) && (
+              <span className="icon-dot" />
+            )}
+          </span>
         </button>
         {settings?.assistantEnabled && (
           <button
             className={chatOpen && chatMode === "note" ? "active" : ""}
-            title="记一笔到外部助理（aibotnote）"
+            title="记一笔到内置助理"
             onClick={() => {
               setChatMode("note");
               setChatText("");
               setChatOpen(true);
               setMenuOpen(false);
               setInboxOpen(false);
+              setTodoOpen(false);
+              setMoreOpen(false);
               window.setTimeout(() => chatInputRef.current?.focus(), 0);
             }}
           >
-            📝
+            <IconNote size={14} />
           </button>
         )}
         <button
-          title={muted ? "取消静音" : "静音"}
+          className={moreOpen ? "active" : ""}
+          title="更多（贴窗 / 常用动作 / 静音 / 设置）"
           onClick={() => {
-            const next = !muted;
-            setMuted(next);
-            patchSettings({ muted: next });
+            setMoreOpen((o) => !o);
+            setMenuOpen(false);
+            setInboxOpen(false);
+            setTodoOpen(false);
           }}
         >
-          {muted ? "🔇" : "🔔"}
-        </button>
-        <button
-          title="设置与通知规则"
-          onClick={() => invoke("open_settings_window").catch(() => {})}
-        >
-          ⚙️
+          <IconMore size={14} />
         </button>
       </div>
     </div>

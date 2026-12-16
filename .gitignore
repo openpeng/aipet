@@ -4,10 +4,34 @@ apps/pet-desktop/dist/
 apps/pet-desktop/src-tauri/target/
 apps/pet-desktop/src-tauri/target-check/
 apps/pet-desktop/src-tauri/gen/
+# 内置助理随包资源由 apps/pet-desktop/scripts/prepare-assistant-resources.mjs 生成
+apps/pet-desktop/src-tauri/resources/assistant/server.mjs
+apps/pet-desktop/src-tauri/resources/assistant/web/
+apps/pet-desktop/src-tauri/resources/assistant/node/
+apps/pet-desktop/src-tauri/resources/assistant/flows/
+apps/pet-desktop/src-tauri/resources/assistant/plugins-examples/
 *.msix
 *.log
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
+
+# Assistant (apps/assistant) runtime data, secrets & build outputs
+apps/assistant/node_modules/
+apps/assistant/build/
+apps/assistant/data/
+apps/assistant/apps/web/dist/
+apps/assistant/apps/server/dist/
+apps/assistant/**/.env
+apps/assistant/**/.env.*
+apps/assistant/**/plugin-data/
+*.aibotplugin
+*.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm
+*.bak
 
 # Unrelated liudeng-ip archive & media folders
 /archive/
@@ -18,6 +42,13 @@ Thumbs.db
 /index.html
 /scripts/asset-paths.json
 /scripts/validate-liudeng.cjs
+
+# Internal planning doc: contains company system names, must not be published
+/docs/pet-assistant-merge-plan.md
+
+# Local packaging outputs (NSIS / Portable zip staging)
+/artifacts/
+/portable-stage/
 
 # Intermediate POC scratch outputs (keep dist/xiaojin-v1.petpack)
 /poc-pet-animation/raw/

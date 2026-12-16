@@ -13,7 +13,7 @@ npm run build                           # tsc 类型检查 + 前端构建
 cd src-tauri
 cargo check
 cargo clippy
-cargo test                              # 11 个纯逻辑单测，无需网络 / GUI
+cargo test                              # 17 个纯逻辑单测，无需网络 / GUI
 cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 key
 ```
 
@@ -22,7 +22,7 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 ## 进程与窗口模型
 
 - 单进程、双 WebviewWindow：`main`（初始 360×430，启动后按缩放重算，透明 / 无边框 / 置顶 / 不进任务栏）与 `settings`（560×640，默认隐藏，URL `/?window=settings`，关闭改为隐藏）。
-- **单实例**：Webhook 端口 `19820` 绑定失败即判定已有实例，走 `POST /activate` 唤醒旧窗口后 `exit(0)`。所以改端口或启动顺序要连带看这条链路。
+- **单实例**：Webhook 端口 `19820` 绑定失败即判定已有实例，走 `POST /activate` 唤醒旧窗口后 `exit(0)`。所以改端口或启动顺序要连带看这条链路。**只有首实例**会在拿到 19820 后启动内置助理 sidecar（Node 24，`127.0.0.1:19821`，由 `assistant.rs` 托管；若 19821 已被占用则不重复启动）。
 - `src/main.tsx` 按 query 选择渲染 `App` 或 `SettingsApp`。
 - 托盘菜单由 `build_tray_menu` 按当前角色包动作动态生成（导入新包后可点）；除 `quit` / `open_settings` / `toggle_hide` 外，其余 id 以 `tray-action` 事件交给前端。
 - 全局快捷键 `Ctrl+Shift+H` 切换隐身（`tauri-plugin-global-shortcut`），隐身时通知只入收件箱。
@@ -46,6 +46,7 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 | 文件 | 职责 |
 | --- | --- |
 | `lib.rs` | Builder、全部 `#[tauri::command]`、setup（状态、单实例、Webhook、托盘、初始位置与位置记忆、快捷键）、50ms 光标轮询线程 + 500ms 全屏检测、`refresh_tray`、`position_is_reachable`、`http_get_text` / `download_to_temp`（走系统 curl） |
+| `assistant.rs` | 内置助理 sidecar 管理：解析开发/随包启动方式、注入 `DATA_DIR` 与统一 LLM env（key 来自 `chat_secret.txt`，不进命令行）、状态/重启/退出回收、离线待发队列 `pending_inputs.json`（5s 轮询补投）、打开 `workspace` 工作台窗口；设置页「内置助理与插件」可嵌入工作台插件页（`/?tab=plugins`） |
 | `webhook.rs` | 手写 HTTP/1.1：`GET /health`、`POST /notify`、`POST /activate`（单实例唤醒）、`GET /petpack/active/*`、`GET /petpack/lib/<id>/*`（id 白名单 + 拒绝 `ParentDir`）；CORS；`content_type_for` 覆盖 webp / png / mp3 等 |
 | `settings.rs` | `AppSettings` / `NotifyRule`（camelCase）、`SettingsState` 持久化、`match_rule`（来源 + 关键词，多个用竖线分隔，顺序命中，默认 `03_开心`）、scale 与 idle 钳制 |
 | `agent.rs` | AI 聊天：复用系统 curl 调 OpenAI 兼容 `/chat/completions`（`-H @file` 传 key，不进命令行）、单一工具 `play_action` + 动作白名单、人格提示词 + 记忆只读注入、`MAX_TOKENS=900` / `TIMEOUT_SEC=20`、正文为空时按 `tags` 兜一句台词、HTTP 状态码映射中文提示 |
@@ -61,6 +62,7 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 - 皮肤：`import_petpack` / `reset_bundled_petpack` / `get_active_actions` / `get_active_pack_id` / `list_packs` / `activate_pack` / `delete_pack` / `fetch_market_catalog` / `install_pack_from_url`
 - 通知：`get_win_notify_status` / `enable_win_notify` / `open_windows_notification_settings`
 - 窗口：`set_ignore_cursor` / `step_patrol_window` / `toggle_pet_visible` / `set_pomodoro_ends_at`
+- 助理（内置 sidecar，§3.8 契约）：`assistant_health` / `assistant_send_note`（POST `/api/pet/input`，离线入 `pending_inputs.json` 队列）/ `assistant_input_result`（轮询 `/api/pet/input/:requestId`）/ `assistant_status` / `assistant_restart` / `open_workspace_window`
 - 记忆：`memory_add` / `memory_list` / `memory_update` / `memory_delete` / `memory_clear` / `memory_mark_recalled`
 - AI：`chat_with_pet` / `has_chat_key` / `set_chat_key`
 - 外链：`open_external`（只放行 `http(s)` / `mailto` / `ms-settings`，并拒绝 `" ' \r \n < > | ^`）
@@ -73,6 +75,7 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 - `pack-changed`：**换肤唯一通道**，载荷为角色 id，空串 = 回内置
 - `tray-action`：托盘菜单 id
 - `global-cursor`：`[x, y, inside]`，50ms 一次，仅窗口内或刚离开时发送
+- `system-idle`：系统空闲秒数（距上次键鼠输入），5s 一次、变化 ≥1s 才发；前端据此区分「在忙（<60s）/ 在座没动 / 离开座位（≥300s）」，是空闲陪伴行为的主判据
 - `pet-hidden` / `pet-restored`：隐身或全屏隐藏 / 恢复，前端据此抑制气泡、恢复时汇报积压条数
 
 ## 数据流
@@ -83,10 +86,12 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 4. **AI 聊天**：双击（`chatEnabled` 时）弹输入框 → `chat_with_pet` → `agent.rs` 组提示词（speaker / persona / 动作语义清单 / 最多 2 条记忆）→ curl 调模型 → 返回 `{reply, action}` → 前端 `say` + `playAction`；任何失败把原因写进气泡并回退委屈动作。
 5. **记忆**：前端在仪式与互动里 `memory_add`（熬夜 / 连续失败 / 番茄钟 ×3 等）；召回每天最多一次，白天、长时间空闲、非勿扰时 `memory_list` 取权重最高的一条，`memory_mark_recalled` 记录；设置页可纠正 / 忘掉 / 清空。
 6. **鼠标穿透**：Rust 每 50ms 发全局光标 → 前端判断气泡 / 快捷栏 / 菜单 / 番茄钟 / 收件箱 / 聊天框矩形，再按当前帧的 alpha 遮罩（`getAlphaMask` 按 URL 缓存）判定角色像素 → 状态变化时调 `set_ignore_cursor`。UI 或角色不透明像素命中时接收鼠标，其余穿透。
+7. **空闲陪伴**：Rust 每 5s 发 `system-idle`（系统空闲秒数）→ 前端空闲 tick（4s）分四档：在忙（<60s）只换动作不出声；番茄钟期间 5 分钟一次静默小动作；离开座位（≥300s）自动睡觉；在座没动才允许独白。独白受预算约束（间隔 ≥10 分钟、每小时 ≤3 句、每天 ≤20 句），勿扰 / 隐身 / 气泡占用时一律跳过。离开 ≥5 分钟回来会欢迎一次（30 分钟冷却），连续在座 50 分钟走 `handleNotify` 提醒久坐（每小时 ≤1 次）。
 
 ## 存储
 
 - 设置：`%LOCALAPPDATA%\com.liudeng.xiaojinpet\settings.json`（`app_local_data_dir`）
+- 助理数据：同目录 `assistant/`（`aibotnote.db`、`backups/`、`logs/server.log`、`pending_inputs.json`；Phase 2 起 `plugins/<id>/` 与 `plugin-data/<id>/`）；随包资源 `src-tauri/resources/assistant/`（由 `scripts/prepare-assistant-resources.mjs` 生成，不入库）
 - 角色包：同目录 `petpacks/<pack-id>/`；当前皮肤记录在同目录 `active_pack.json`
 - 记忆：同目录 `memory.json`
 - AI 密钥：同目录 `chat_secret.txt`，只写不读回前端，`get_settings` 永不携带
@@ -119,4 +124,5 @@ cargo test -- --ignored --nocapture     # 真实 LLM 冒烟，需本机已配 ke
 - 开启 AI 聊天后双击能对话并播动作；未配 key / 断网 / 超时给出可读原因。
 - 记忆页能看到记录，纠正后不被聚合改写，清空后不再召回。
 - `Ctrl+Shift+H` 隐身，期间通知只入收件箱，恢复时汇报积压条数。
+- 空闲陪伴：敲键盘时它只换动作不出声；停手 3 分钟后会偶尔说一句（≤3 句/小时）；离开 5 分钟以上回来会打招呼；连续在座 50 分钟提醒久坐一次。
 - 拖入 `.petpack` 能换肤，托盘动作随新包更新，可恢复默认小金。
